@@ -18,14 +18,21 @@ def rtl_tcp_source(value):
     return dict(host=host, port=int(port), sample_rate=1536000)
 
 
-MAIN = {'enabled': True, 'protocol': 'tcp', 'host': 'host.docker.internal', 'port': 10111}
+DEFAULT_MAIN_PORT = 10111
+# MAIN_TCP_PORT: the main app's TCP NMEA input as published on the host (TCP_HOST_PORT in .env).
+MAIN = {'enabled': True, 'protocol': 'tcp', 'host': 'host.docker.internal',
+        'port': int(os.environ.get('MAIN_TCP_PORT') or DEFAULT_MAIN_PORT)}
 
 
 def destinations(existing, extra=''):
     """Main app first, then destinations already saved (e.g. iPads added in the UI), then AIS_OUTPUTS."""
     key = lambda d: (d['protocol'], d['host'], d['port'])
     result, seen = [dict(MAIN)], {key(MAIN)}
+    # After the main port moved, the entry for the old default would only fail to connect.
+    stale = ('tcp', 'host.docker.internal', DEFAULT_MAIN_PORT)
     for d in existing:
+        if key(d) == stale and MAIN['port'] != DEFAULT_MAIN_PORT:
+            continue
         if key(d) not in seen:
             result.append(d)
             seen.add(key(d))
@@ -80,7 +87,7 @@ def configure(stage):
         deadline = time.monotonic() + 30
         while not api('status')['destinations'][0]['connected']:
             if time.monotonic() >= deadline:
-                raise RuntimeError('SDR receiver could not connect to main TCP:10111')
+                raise RuntimeError(f"SDR receiver could not connect to main TCP:{MAIN['port']}")
             time.sleep(0.25)
     elif stage == 'transmitter-start':
         deadline = time.monotonic() + 30

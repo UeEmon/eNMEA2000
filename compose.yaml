@@ -8,7 +8,8 @@ services:
     ports:
       - "${WEB_BIND:-127.0.0.1}:18081:80/tcp"
       - "${UDP_BIND:-0.0.0.0}:10110:10110/udp"
-      - "${TCP_BIND:-0.0.0.0}:10111:10111/tcp"
+      # TCP_HOST_PORT changes only the host side; inside the container it stays 10111.
+      - "${TCP_BIND:-0.0.0.0}:${TCP_HOST_PORT:-10111}:10111/tcp"
       # ADS-B AVR frames from the ADS-B receiver (relayed, not stored)
       - "${TCP_BIND:-0.0.0.0}:10115:10115/tcp"
       - "${RAW_OUT_BIND:-127.0.0.1}:10120:10120/tcp"
