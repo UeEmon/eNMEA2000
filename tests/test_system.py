@@ -211,11 +211,14 @@ def client(tmp_path_factory):
         s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
     with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as tcp:
         tcp.bind(('127.0.0.1',0)); tcp_port=tcp.getsockname()[1]
-    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as raw:
-        raw.bind(('127.0.0.1',0)); raw_port=raw.getsockname()[1]
+    ports=[]
+    for _ in range(3):
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as raw:
+            raw.bind(('127.0.0.1',0)); ports.append(raw.getsockname()[1])
+    raw_port,avr_in,avr_out=ports
     os.environ.update(APP_TOKEN='test-token-with-at-least-24-chars',DATA_DIR=str(root),
                       DATABASE_URL=f'sqlite:///{root}/test.db',UDP_PORT=str(port),TCP_PORT=str(tcp_port),
-                      RAW_OUT_PORT=str(raw_port))
+                      RAW_OUT_PORT=str(raw_port),AVR_IN_PORT=str(avr_in),AVR_OUT_PORT=str(avr_out))
     import app.main as main
     from fastapi.testclient import TestClient
     with TestClient(main.app) as c: yield c,main,port
@@ -532,3 +535,25 @@ def test_raw_output_udp_destinations_and_loop_guard():
         rx.settimeout(.1)
         with pytest.raises(socket.timeout): rx.recv(1024)
     assert metrics['raw_out_sentences']==1 and metrics['raw_out_invalid_skipped']==2
+
+
+def test_adsb_avr_frames_leave_from_main_app_unchanged_crc_valid_only(client):
+    c,main,_=client;login(c)
+    ident='8D4840D6202CC371C32CE0576098'; pos='8D40621D58C382D690C8AC2863A7'
+    stamped='@0123456789AB'+pos+';'
+    corrupt='*'+pos[:-1]+('0' if pos[-1]!='0' else '1')+';'
+    with socket.create_connection(('127.0.0.1',main.state.avr_relay.port),timeout=5) as out:
+        for _ in range(200):
+            if c.get('/api/stats').json()['avr_out']['raw_out_clients']==1: break
+            time.sleep(.01)
+        with socket.create_connection(('127.0.0.1',main.AVR_IN_PORT)) as sock:
+            sock.sendall(''.join(l+'\r\n' for l in
+                [f'*{ident};',corrupt,'*8D4840D6;',stamped,'garbage',f'*{ident[:-2]}ZZ;']).encode())
+        received=b''
+        while received.count(b'\r\n')<2: received+=out.recv(4096)
+    assert received.decode().split('\r\n')[:-1]==[f'*{ident};',stamped]
+    stats=c.get('/api/stats').json()
+    assert stats['runtime']['avr_frames']>=2 and stats['runtime']['avr_rejected']>=4
+    assert stats['avr_out']['raw_out_sentences']>=2
+    from app.relay import avr_line
+    assert avr_line(f' *{ident.lower()}; ')==f'*{ident.lower()};\r\n' and avr_line('@12'+pos+';') is None

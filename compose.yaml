@@ -9,7 +9,10 @@ services:
       - "${WEB_BIND:-127.0.0.1}:18081:80/tcp"
       - "${UDP_BIND:-0.0.0.0}:10110:10110/udp"
       - "${TCP_BIND:-0.0.0.0}:10111:10111/tcp"
+      # ADS-B AVR frames from the ADS-B receiver (relayed, not stored)
+      - "${TCP_BIND:-0.0.0.0}:10115:10115/tcp"
       - "${RAW_OUT_BIND:-127.0.0.1}:10120:10120/tcp"
+      - "${RAW_OUT_BIND:-127.0.0.1}:10121:10121/tcp"
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     environment:
@@ -21,6 +24,9 @@ services:
       RAW_OUT_PORT: "10120"
       RAW_OUT_UDP: ${RAW_OUT_UDP:-}
       RAW_OUT_ALLOW_CIDRS: ${RAW_OUT_ALLOW_CIDRS:-}
+      AVR_IN_PORT: "10115"
+      AVR_OUT_PORT: "10121"
+      AVR_OUT_UDP: ${AVR_OUT_UDP:-}
     volumes:
       - raw-data:/data
     depends_on:

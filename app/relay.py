@@ -50,6 +50,33 @@ def raw_line(row):
     return raw + '\r\n' if raw and is_valid(row) else None
 
 
+AVR_GENERATOR = 0x1FFF409
+
+
+def crc24(data: bytes) -> int:
+    """Mode S parity; 0 over a whole 112-bit DF17/18 frame means it arrived intact."""
+    crc = 0
+    for byte in data:
+        crc ^= byte << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000: crc ^= AVR_GENERATOR
+    return crc & 0xFFFFFF
+
+
+def avr_line(text):
+    """An ADS-B AVR line ('*HEX;' or '@<12 hex timestamp>HEX;') plus CRLF, unchanged, if its 112-bit frame
+    passes CRC; otherwise None. 56-bit frames cannot be verified on their own and are not passed."""
+    line = text.strip()
+    if len(line) < 3 or line[0] not in '*@' or line[-1] != ';': return None
+    body = line[1:-1]
+    frame = body[12:] if line[0] == '@' else body
+    if len(frame) != 28 or (line[0] == '@' and len(body) != 40): return None
+    try: ok = crc24(bytes.fromhex(frame)) == 0
+    except ValueError: return None
+    return line + '\r\n' if ok else None
+
+
 class _Sender(asyncio.DatagramProtocol):
     def __init__(self, relay): self.relay = relay
     def error_received(self, exc): self.relay.metrics['raw_out_udp_errors'] += 1
@@ -96,8 +123,12 @@ class RawRelay:
 
     def publish(self, rows):
         if not self.clients and not self.targets: return
-        lines = [line.encode('ascii', errors='replace') for line in self.lines(rows)]
-        if not lines: return
+        self.send_lines(list(self.lines(rows)))
+
+    def send_lines(self, lines):
+        """Send already-validated CRLF-terminated lines to every client and destination."""
+        if not lines or (not self.clients and not self.targets): return
+        lines = [line.encode('ascii', errors='replace') for line in lines]
         self.metrics['raw_out_sentences'] += len(lines)
         if self.transport:
             for line in lines:

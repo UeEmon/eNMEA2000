@@ -47,10 +47,11 @@ flowchart TD
  V -->|$PADSB TCP 10111| A
  A -->|原文 TCP 10120 / UDP| O["OpenCPN・外部解析系"]
  A -->|/api/export/nmea| N["NMEA原文ファイル"]
- V -->|AVR TCP 30102| X["tar1090・VRS等"]
+ V -->|AVR TCP 10115| A
+ A -->|AVR TCP 10121| X["tar1090・VRS等"]
 ```
 
-本体とADS-B受信部は、受信した形式のまま外部へ出力できます（不正な行・CRC不正のフレームは出さない。既定は端末内のみ）。詳細は [READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力) と [adsb/README.md](../adsb/README.md) を参照してください。
+外部への出力は本体に統一しています。本体は受信した形式のまま、NMEAをTCP 10120・UDP・`/api/export/nmea`、ADS-BのAVRフレームをTCP 10121で出します（不正な行・CRC不正のフレームは出さない。既定は端末内のみ）。詳細は [READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力) を参照してください。
 
 5つのComposeプロジェクト（本体、エミュレータ、SDR受信部、SDR送信模擬部、ADS-B）は独立しています。連接は共有Dockerネットワークではなく `host.docker.internal` とホスト公開ポートを通ります。SDR受信部内部の `ais-receiver → nmea-router` は内部UDP 10112で接続します。
 
@@ -184,7 +185,7 @@ CI成果物はシミュレータ用 `.app` で、実機へ直接導入できるI
 |---|---|
 | 本体ログイン・統計・受信 | `/api/login`、`/api/stats`、`/api/udp/start`・`stop` |
 | 本体履歴・ファイル・出力 | `/api/events`、`/api/files`、`/api/jobs`、`/api/export/{fmt}`（jsonl・geojson・nmea）、`/ws` |
-| 受信原文の中継 | 本体：TCP 10120（`RAW_OUT_*`、既定は端末内のみ）、`RAW_OUT_UDP` の宛先へUDP送信。ADS-B受信部：AVR生フレームをTCP 30102（`ADSB_RAW_*`）。どちらも不正な行・フレームは出さない |
+| 受信原文の中継 | 本体から統一して出力。NMEA原文：TCP 10120・`RAW_OUT_UDP`。ADS-B AVR：受信部→本体TCP 10115（保存しない）→TCP 10121・`AVR_OUT_UDP`。不正な行・CRC不正のフレームは出さない |
 | 監視管理・通知・選択位置 | `/api/watchlist`、`/api/watch-alerts`、`/api/vessels/{mmsi}/position` |
 | 履歴削除 | `DELETE /api/data`、確認文字列とexpected_total必須 |
 | 保存期間・自動削除 | `GET`/`PUT /api/retention`、初期値24時間・自動削除有効 |

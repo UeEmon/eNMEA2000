@@ -11,22 +11,19 @@
     # several destinations at once: eNMEA2000 (TCP) and an iPad (UDP), both $PADSB
     python -m adsb.receiver --rtltcp localhost:1236 \
         --output tcp://localhost:10111,udp://192.168.1.30:10110
-    # also re-emit the received frames as raw AVR (*HEX;) for tar1090/readsb/VRS:
-    # listen on 30102 like dump1090's 30002, and/or push to destinations
-    python -m adsb.receiver --rtltcp localhost:1236 --raw-listen 30102 --raw-output tcp://vrs:30002
+    # also hand the received frames to eNMEA2000 as raw AVR (*HEX;); the main app re-emits them
+    # to tar1090/readsb/VRS, so every external output leaves from the main app
+    python -m adsb.receiver --rtltcp localhost:1236 --forward localhost:10111 --avr-forward localhost:10115
 
-Raw output passes only 112-bit frames whose CRC is correct; an AVR input line is sent exactly as
+AVR forwarding passes only 112-bit frames whose CRC is correct; an AVR input line is sent exactly as
 received (including an @timestamp prefix), and a frame demodulated from I/Q is sent as *HEX;.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
-import queue
 import socket
 import sys
-import threading
 import time
 from . import mapping, modes, ppm, rtltcp
 from .tracker import Tracker
@@ -54,70 +51,6 @@ def crc_ok(frame: str) -> bool:
         return modes.crc24(bytes.fromhex(frame)) == 0
     except ValueError:
         return False
-
-
-class RawServer:
-    """TCP port that hands every client the raw AVR lines, like dump1090's 30002.
-
-    Each client has its own bounded queue and sender thread, so a slow client loses its own
-    oldest lines and never stalls demodulation.
-    """
-
-    def __init__(self, port, host='0.0.0.0', queue_size=5000):
-        self.sock = socket.create_server((host, port))
-        self.port = self.sock.getsockname()[1]
-        self.queue_size, self.clients, self.lock = queue_size, set(), threading.Lock()
-        self.stats = {'clients': 0, 'dropped': 0}
-        threading.Thread(target=self._accept, daemon=True).start()
-
-    def _accept(self):
-        while True:
-            try:
-                conn, _ = self.sock.accept()
-            except OSError:
-                return
-            q = queue.Queue(self.queue_size)
-            with self.lock:
-                self.clients.add(q)
-                self.stats['clients'] = len(self.clients)
-            threading.Thread(target=self._serve, args=(conn, q), daemon=True).start()
-
-    def _serve(self, conn, q):
-        conn.settimeout(10)
-        try:
-            while True:
-                data = q.get()
-                if data is None:
-                    break
-                conn.sendall(data)
-        except OSError:
-            pass
-        finally:
-            with self.lock:
-                self.clients.discard(q)
-                self.stats['clients'] = len(self.clients)
-            conn.close()
-
-    def send(self, line):
-        data = (line + '\r\n').encode()
-        with self.lock:
-            clients = list(self.clients)
-        for q in clients:
-            try:
-                q.put_nowait(data)
-            except queue.Full:
-                with contextlib.suppress(queue.Empty):
-                    q.get_nowait()
-                self.stats['dropped'] += 1
-                with contextlib.suppress(queue.Full):
-                    q.put_nowait(data)
-
-    def close(self):
-        self.sock.close()
-        with self.lock:
-            for q in self.clients:
-                with contextlib.suppress(queue.Full):
-                    q.put_nowait(None)
 
 
 class Output:
@@ -173,31 +106,29 @@ def parse_outputs(value):
 
 class Receiver:
     def __init__(self, source='adsb', forward=None, ref=None, bridge_interval=1.0, outputs=(),
-                 raw_outputs=(), raw_server=None):
+                 avr_outputs=()):
         self.tracker, self.source = Tracker(ref=ref), source
         self.outputs = list(outputs) + ([Output('tcp', forward)] if forward else [])
-        self.raw_outputs, self.raw_server = list(raw_outputs), raw_server
+        self.avr_outputs = list(avr_outputs)
         self.sent = {}
         self.bridge_interval = bridge_interval
-        self.stats = {'frames': 0, 'decoded': 0, 'errors': 0, 'raw_sent': 0, 'raw_rejected': 0}
+        self.stats = {'frames': 0, 'decoded': 0, 'errors': 0, 'avr_sent': 0, 'avr_rejected': 0}
 
-    def relay_raw(self, frame: str, line: str | None = None):
-        """Pass a CRC-valid frame on unchanged: the AVR line as received, else *HEX;."""
-        if not self.raw_outputs and not self.raw_server:
+    def forward_avr(self, frame: str, line: str | None = None):
+        """Hand a CRC-valid frame to eNMEA2000 unchanged: the AVR line as received, else *HEX;."""
+        if not self.avr_outputs:
             return
         if not crc_ok(frame):
-            self.stats['raw_rejected'] += 1
+            self.stats['avr_rejected'] += 1
             return
         line = line or f'*{frame.upper()};'
-        for out in self.raw_outputs:
+        for out in self.avr_outputs:
             out.send(line)
-        if self.raw_server:
-            self.raw_server.send(line)
-        self.stats['raw_sent'] += 1
+        self.stats['avr_sent'] += 1
 
     def handle(self, frame: str, line: str | None = None):
         self.stats['frames'] += 1
-        self.relay_raw(frame, line)
+        self.forward_avr(frame, line)
         if len(frame) != 28:
             return None
         try:
@@ -261,10 +192,9 @@ def main(argv=None):
     p.add_argument('--output', action='append', default=[], metavar='LIST',
                    help='comma-separated tcp://host:port or udp://host:port; repeatable '
                         '(e.g. eNMEA2000 and iPads at once, all $PADSB)')
-    p.add_argument('--raw-listen', type=int, metavar='PORT',
-                   help='TCP port serving the received frames as raw AVR (*HEX;), e.g. 30102')
-    p.add_argument('--raw-output', action='append', default=[], metavar='LIST',
-                   help='comma-separated tcp://host:port or udp://host:port for raw AVR frames')
+    p.add_argument('--avr-forward', action='append', default=[], metavar='LIST',
+                   help='eNMEA2000 AVR input (tcp://host:10115) for the received frames as raw AVR; '
+                        'the main app re-emits them on its AVR output port')
     p.add_argument('--ref', type=lambda v: tuple(map(float, v.split(','))), help='receiver lat,lon')
     p.add_argument('--quiet', action='store_true', help='no JSON rows on stdout')
     args = p.parse_args(argv)
@@ -273,18 +203,14 @@ def main(argv=None):
     except ValueError as exc:
         p.error(f'--output: {exc}')
     try:
-        raw_outputs = [o for value in args.raw_output for o in parse_outputs(value)]
+        avr_outputs = [o for value in args.avr_forward for o in parse_outputs(value)]
     except ValueError as exc:
-        p.error(f'--raw-output: {exc}')
-    raw_server = RawServer(args.raw_listen) if args.raw_listen else None
-    rx = Receiver(forward=args.forward, ref=args.ref, outputs=outputs,
-                  raw_outputs=raw_outputs, raw_server=raw_server)
+        p.error(f'--avr-forward: {exc}')
+    rx = Receiver(forward=args.forward, ref=args.ref, outputs=outputs, avr_outputs=avr_outputs)
     for out in rx.outputs:
         print(f'output {out}', file=sys.stderr)
-    for out in rx.raw_outputs:
-        print(f'raw AVR output {out}', file=sys.stderr)
-    if raw_server:
-        print(f'raw AVR listening on TCP {raw_server.port}', file=sys.stderr)
+    for out in rx.avr_outputs:
+        print(f'AVR forward {out}', file=sys.stderr)
     if args.iq:
         with open(args.iq, 'rb') as f:
             frames = ppm.demodulate(f.read())
