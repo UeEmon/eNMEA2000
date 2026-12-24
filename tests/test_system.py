@@ -506,9 +506,12 @@ def test_raw_output_relays_received_text_unchanged_and_exports_it(client):
     stats=c.get('/api/stats').json()['raw_out']
     assert stats['raw_out_sentences']>=len(sent) and stats['raw_out_dropped']==0
     assert stats['raw_out_invalid_skipped']>=len(invalid)
-    exported=c.get('/api/export/nmea')
+    # The relay sends before the DB write, so the history export can trail the live output briefly.
+    for _ in range(200):
+        exported=c.get('/api/export/nmea'); lines=exported.text.split('\r\n')
+        if all(line in lines for line in sent): break
+        time.sleep(.01)
     assert exported.headers['content-type'].startswith('text/plain')
-    lines=exported.text.split('\r\n')
     assert all(line in lines for line in sent) and not any(line in lines for line in invalid)
     assert c.get('/api/export/nmea?icao=86D3A2').text==adsb+'\r\n'
     assert c.get('/api/export/xml').status_code==400
