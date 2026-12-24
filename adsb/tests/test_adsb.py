@@ -1,6 +1,7 @@
 import itertools
 import socket
 import threading
+import time
 import pytest
 from adsb import mapping, modes, ppm, receiver, simulator
 from adsb.tracker import Tracker
@@ -171,3 +172,26 @@ def test_receiver_sends_to_several_outputs():
     assert got and got[0].startswith('$PADSB,840123,')
     assert udp.recv(1024).startswith(b'$PADSB,840123,')
     assert rx.outputs[0].stats['failures'] == 1 and rx.outputs[1].stats['sent'] == 1
+
+
+def test_avr_forward_passes_only_crc_valid_frames_unchanged():
+    """Received frames go to eNMEA2000 as raw AVR: the AVR line as received, *HEX; for I/Q; bad CRC never."""
+    server = socket.create_server(('127.0.0.1', 0))
+    got = []
+    def accept():
+        conn, _ = server.accept()
+        f = conn.makefile('rb')
+        for _ in range(3):
+            got.append(f.readline().decode())
+    t = threading.Thread(target=accept, daemon=True)
+    t.start()
+    rx = receiver.Receiver(avr_outputs=receiver.parse_outputs(f'tcp://127.0.0.1:{server.getsockname()[1]}'))
+    stamped = '@0123456789AB' + POS_EVEN + ';'
+    corrupt = POS_EVEN[:-1] + ('0' if POS_EVEN[-1] != '0' else '1')
+    for frame, line in receiver.avr_lines([f'*{IDENT};', f'*{corrupt};', stamped, '*8D4840D6;']):
+        rx.handle(frame, line)
+    rx.handle(IDENT.lower())                     # demodulated from I/Q: no original line
+    t.join(5)
+    assert got == [f'*{IDENT};\r\n', stamped + '\r\n', f'*{IDENT};\r\n']
+    assert rx.stats['avr_sent'] == 3 and rx.stats['avr_rejected'] == 2
+    assert not receiver.crc_ok(corrupt) and receiver.crc_ok(IDENT) and not receiver.crc_ok('ZZ' * 14)

@@ -30,6 +30,11 @@ Dockerの場合は、eNMEA2000本体を起動してから、このディレク�
 
 出力先は複数指定できます。例：`ADSB_OUTPUTS="tcp://host.docker.internal:10111,udp://192.168.1.30:10110"` で、本体とiPadへ同時に `$PADSB` を送ります（設計書7.3節）。ADS-BはAISとは別に扱い、AIS Type 9には変換しません。
 
+受信部は、受信したフレームをそのままAVR形式（`*HEX;`）でも本体のTCP 10115へ渡します（`--avr-forward`、Composeの既定は `ENMEA_AVR_TARGET=host.docker.internal:10115`）。**外部への出力は本体から行い**、本体がTCP 10121でtar1090・readsb・Virtual Radar Server等へ配信します（[本体READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力)）。
+
+- CRCが正しい112ビットのフレーム（DF17/18等）だけを渡し、CRC不正や長さ不正のフレームは渡しません。本体でも同じ検査をします。
+- AVR入力（`--avr-tcp`・`--avr-file`）は受信した行をそのまま（`@`タイムスタンプ付きも含めて）渡し、I/Q入力（`--rtltcp`・`--rtlsdr`・`--iq`）は復調したフレームを `*HEX;` で渡します。
+
 ## 構成
 
 | モジュール | 役割 |

@@ -21,6 +21,7 @@ from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
 from .parser import Decoder, SENTENCE, utcnow
 from .store import Store, WatchConflict
+from .relay import RawRelay, avr_line, parse_destinations, raw_line
 
 log = logging.getLogger('nmea')
 DATA = Path(os.getenv('DATA_DIR', './data'))
@@ -34,6 +35,15 @@ RETENTION_DEFAULT = {'hours': float(os.getenv('RETENTION_HOURS', '24')),
                      'auto_delete': os.getenv('AUTO_DELETE', 'true').lower() == 'true'}
 RETENTION_INTERVAL = float(os.getenv('RETENTION_INTERVAL_SECONDS', '60'))
 ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('UDP_ALLOW_CIDRS', '').split(',') if v.strip()]
+# Raw output: received sentences re-emitted unchanged. RAW_OUT_PORT=0 turns the TCP side off.
+RAW_OUT_PORT = int(os.getenv('RAW_OUT_PORT', '10120'))
+RAW_OUT_UDP = parse_destinations(os.getenv('RAW_OUT_UDP', ''), UDP_PORT)
+# ADS-B frames in AVR form: the ADS-B receiver forwards them to AVR_IN_PORT, and the main app re-emits the
+# CRC-valid ones unchanged on AVR_OUT_PORT, so every external output leaves from the main app.
+AVR_IN_PORT = int(os.getenv('AVR_IN_PORT', '10115'))
+AVR_OUT_PORT = int(os.getenv('AVR_OUT_PORT', '10121'))
+AVR_OUT_UDP = parse_destinations(os.getenv('AVR_OUT_UDP', ''))
+RAW_OUT_ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('RAW_OUT_ALLOW_CIDRS', '').split(',') if v.strip()]
 
 class Runtime:
     def __init__(self):
@@ -44,7 +54,8 @@ class Runtime:
         self.tasks = set()
         self.metrics = {'datagrams':0, 'tcp_connections':0, 'tcp_sentences':0,
                         'queue_dropped':0, 'rejected_sources':0,
-                        'socket_errors':0, 'db_errors':0, 'ws_dropped':0, 'last_received':None}
+                        'socket_errors':0, 'db_errors':0, 'ws_dropped':0, 'last_received':None,
+                        'avr_frames':0, 'avr_rejected':0}
         self.enabled = True
         self.transport = None
         self.tcp_server = None
@@ -53,6 +64,9 @@ class Runtime:
         self.reset_lock = asyncio.Lock()
         self.retention = dict(RETENTION_DEFAULT)
         self.retention_last = {'run_at':None, 'events_deleted':0, 'alerts_deleted':0}
+        self.relay = None
+        self.avr_relay = None
+        self.avr_server = None
 
     def publish(self, rows):
         alerts=[a for row in rows for a in row.get('watch_alerts',[])]
@@ -70,6 +84,10 @@ class Runtime:
             batch = [item]
             while len(batch) < 200 and not self.queue.empty(): batch.append(self.queue.get_nowait())
             rows = [self.decoder.parse(raw, source, at) for raw, source, at in batch]
+            # Relay before the DB write so the raw output keeps flowing even if storage fails.
+            if self.relay:
+                try: self.relay.publish(rows)
+                except Exception: log.exception('Raw output relay failed')
             try:
                 saved = await asyncio.to_thread(self.store.add, rows)
                 self.publish(saved)
@@ -134,6 +152,29 @@ async def handle_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
         writer.close()
         await writer.wait_closed()
 
+async def handle_avr(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    """ADS-B AVR input: relayed (not stored) to AVR_OUT_PORT when the CRC is correct."""
+    ip = writer.get_extra_info('peername')[0]
+    if ALLOW and not any(ipaddress.ip_address(ip) in net for net in ALLOW):
+        state.metrics['rejected_sources'] += 1
+        writer.close()
+        await writer.wait_closed()
+        return
+    try:
+        while True:
+            try: line = await asyncio.wait_for(reader.readline(), timeout=120)
+            except (asyncio.TimeoutError, ValueError): break
+            if not line: break
+            if not state.enabled: continue
+            out = avr_line(line.decode('ascii', errors='replace'))
+            if out:
+                state.metrics['avr_frames'] += 1
+                state.avr_relay.send_lines([out])
+            elif line.strip(): state.metrics['avr_rejected'] += 1
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception): await writer.wait_closed()
+
 state = Runtime()
 
 @asynccontextmanager
@@ -151,6 +192,11 @@ async def lifespan(app):
     loop = asyncio.get_running_loop()
     state.transport, _ = await loop.create_datagram_endpoint(lambda: UDP(state), local_addr=('0.0.0.0', UDP_PORT))
     state.tcp_server = await asyncio.start_server(handle_tcp, host='0.0.0.0', port=TCP_PORT, limit=16384)
+    state.relay = RawRelay(RAW_OUT_PORT, udp=RAW_OUT_UDP, allow=RAW_OUT_ALLOW)
+    await state.relay.start()
+    state.avr_relay = RawRelay(AVR_OUT_PORT, udp=AVR_OUT_UDP, allow=RAW_OUT_ALLOW)
+    await state.avr_relay.start()
+    if AVR_IN_PORT: state.avr_server = await asyncio.start_server(handle_avr, host='0.0.0.0', port=AVR_IN_PORT, limit=16384)
     worker = asyncio.create_task(state.consume())
     retention = asyncio.create_task(retention_loop())
     try: yield
@@ -158,6 +204,9 @@ async def lifespan(app):
         retention.cancel()
         with contextlib.suppress(asyncio.CancelledError): await retention
         state.transport.close()
+        await state.relay.stop()
+        if state.avr_server: state.avr_server.close()
+        await state.avr_relay.stop()
         state.tcp_server.close()
         await state.tcp_server.wait_closed()
         for task in list(state.tasks): task.cancel()
@@ -270,6 +319,12 @@ async def stats():
             'queue_size':state.queue.qsize(), 'udp_enabled':state.enabled, 'udp_port':UDP_PORT,
             'maintenance':state.maintenance,
             'tcp_port':TCP_PORT,
+            'raw_out':{'tcp_port':state.relay.port if state.relay else None,
+                       'udp_destinations':[f'{h}:{p}' for h,p in RAW_OUT_UDP],
+                       **(state.relay.metrics if state.relay else {})},
+            'avr_out':{'tcp_port':state.avr_relay.port if state.avr_relay else None,
+                       'input_port':AVR_IN_PORT, 'udp_destinations':[f'{h}:{p}' for h,p in AVR_OUT_UDP],
+                       **(state.avr_relay.metrics if state.avr_relay else {})},
             'ais_pending':len(state.decoder.groups), 'ais_expired':state.decoder.expired}
 
 @app.post('/api/udp/{action}')
@@ -443,8 +498,9 @@ async def upload(request: Request, filename: str=Query('input.log',max_length=20
     return JSONResponse(job,status_code=202)
 
 @app.get('/api/export/{fmt}')
-async def export(fmt:str, source:str|None=None, mmsi:str|None=None):
-    if fmt not in ('jsonl','geojson'): raise HTTPException(400,'jsonl / geojson')
+async def export(fmt:str, source:str|None=None, mmsi:str|None=None,
+                 icao:str|None=Query(None,pattern=r'^[0-9A-F]{6}$')):
+    if fmt not in ('jsonl','geojson','nmea'): raise HTTPException(400,'jsonl / geojson / nmea')
     # Freeze an ID upper boundary so export terminates during continuous ingest.
     latest = await asyncio.to_thread(state.store.recent,1)
     upper = latest[0]['id'] if latest else 0
@@ -452,19 +508,24 @@ async def export(fmt:str, source:str|None=None, mmsi:str|None=None):
         after=0; first=True
         if fmt == 'geojson': yield '{"type":"FeatureCollection","features":['
         while after < upper:
-            rows = await asyncio.to_thread(state.store.recent,1000,None,source,None,mmsi,after)
+            rows = await asyncio.to_thread(state.store.recent,1000,None,source,None,mmsi,after,icao)
             if not rows: break
             for row in rows:
                 after=row['id']
                 if after > upper: break
-                if fmt == 'jsonl': yield json.dumps(row,ensure_ascii=False)+'\n'
+                if fmt == 'nmea':
+                    # Received text unchanged, invalid lines left out (same rule as the live relay).
+                    line=raw_line(row)
+                    if line: yield line
+                elif fmt == 'jsonl': yield json.dumps(row,ensure_ascii=False)+'\n'
                 elif row['latitude'] is not None and row['longitude'] is not None:
                     obj={'type':'Feature','geometry':{'type':'Point','coordinates':[row['longitude'],row['latitude']]},
                          'properties':{k:v for k,v in row.items() if k not in ('latitude','longitude')}}
                     yield ('' if first else ',')+json.dumps(obj,ensure_ascii=False); first=False
             await asyncio.sleep(0)
         if fmt == 'geojson': yield ']}'
-    return StreamingResponse(stream(), media_type='application/x-ndjson' if fmt=='jsonl' else 'application/geo+json',
+    media={'jsonl':'application/x-ndjson','geojson':'application/geo+json','nmea':'text/plain; charset=us-ascii'}[fmt]
+    return StreamingResponse(stream(), media_type=media,
         headers={'Content-Disposition':f'attachment; filename="nmea-export.{fmt}"'})
 
 @app.websocket('/ws')

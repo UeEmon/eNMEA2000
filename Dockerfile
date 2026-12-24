@@ -17,6 +17,6 @@ COPY --from=cesium-assets --chown=nmea:nmea /web/node_modules/milsymbol/dist/mil
 COPY --from=cesium-assets --chown=nmea:nmea /web/node_modules/milsymbol/LICENSE ./app/static/milsymbol-LICENSE.txt
 COPY --chown=nmea:nmea web/symbology.js ./app/static/symbology.js
 USER nmea
-EXPOSE 80/tcp 10110/udp 10111/tcp
+EXPOSE 80/tcp 10110/udp 10111/tcp 10115/tcp 10120/tcp 10121/tcp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:80/ready', timeout=3)"
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "80", "--workers", "1", "--no-access-log"]

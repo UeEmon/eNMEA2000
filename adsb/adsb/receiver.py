@@ -11,6 +11,12 @@
     # several destinations at once: eNMEA2000 (TCP) and an iPad (UDP), both $PADSB
     python -m adsb.receiver --rtltcp localhost:1236 \
         --output tcp://localhost:10111,udp://192.168.1.30:10110
+    # also hand the received frames to eNMEA2000 as raw AVR (*HEX;); the main app re-emits them
+    # to tar1090/readsb/VRS, so every external output leaves from the main app
+    python -m adsb.receiver --rtltcp localhost:1236 --forward localhost:10111 --avr-forward localhost:10115
+
+AVR forwarding passes only 112-bit frames whose CRC is correct; an AVR input line is sent exactly as
+received (including an @timestamp prefix), and a frame demodulated from I/Q is sent as *HEX;.
 """
 from __future__ import annotations
 
@@ -23,12 +29,28 @@ from . import mapping, modes, ppm, rtltcp
 from .tracker import Tracker
 
 
-def frames_from_avr(lines):
+def avr_lines(lines):
+    """Yield (frame hex, original AVR line) for each *...; or @...; line."""
     for line in lines:
         line = line.strip()
         if line.startswith(('*', '@')) and line.endswith(';'):
             body = line[1:-1]
-            yield body[12:] if line[0] == '@' else body   # @ = 48-bit timestamp prefix
+            yield (body[12:] if line[0] == '@' else body), line   # @ = 48-bit timestamp prefix
+
+
+def frames_from_avr(lines):
+    for frame, _ in avr_lines(lines):
+        yield frame
+
+
+def crc_ok(frame: str) -> bool:
+    """True for a 112-bit frame whose parity checks out (a 56-bit frame cannot be verified alone)."""
+    if len(frame) != 28:
+        return False
+    try:
+        return modes.crc24(bytes.fromhex(frame)) == 0
+    except ValueError:
+        return False
 
 
 class Output:
@@ -83,15 +105,30 @@ def parse_outputs(value):
 
 
 class Receiver:
-    def __init__(self, source='adsb', forward=None, ref=None, bridge_interval=1.0, outputs=()):
+    def __init__(self, source='adsb', forward=None, ref=None, bridge_interval=1.0, outputs=(),
+                 avr_outputs=()):
         self.tracker, self.source = Tracker(ref=ref), source
         self.outputs = list(outputs) + ([Output('tcp', forward)] if forward else [])
+        self.avr_outputs = list(avr_outputs)
         self.sent = {}
         self.bridge_interval = bridge_interval
-        self.stats = {'frames': 0, 'decoded': 0, 'errors': 0}
+        self.stats = {'frames': 0, 'decoded': 0, 'errors': 0, 'avr_sent': 0, 'avr_rejected': 0}
 
-    def handle(self, frame: str):
+    def forward_avr(self, frame: str, line: str | None = None):
+        """Hand a CRC-valid frame to eNMEA2000 unchanged: the AVR line as received, else *HEX;."""
+        if not self.avr_outputs:
+            return
+        if not crc_ok(frame):
+            self.stats['avr_rejected'] += 1
+            return
+        line = line or f'*{frame.upper()};'
+        for out in self.avr_outputs:
+            out.send(line)
+        self.stats['avr_sent'] += 1
+
+    def handle(self, frame: str, line: str | None = None):
         self.stats['frames'] += 1
+        self.forward_avr(frame, line)
         if len(frame) != 28:
             return None
         try:
@@ -117,13 +154,14 @@ class Receiver:
             out.send(sentence)
 
 
-def avr_tcp(address, retry=5.0):
-    """Yield frames from a raw AVR feed, reconnecting when it drops."""
+def avr_tcp(address, retry=5.0, with_lines=False):
+    """Yield frames (or (frame, AVR line) pairs) from a raw AVR feed, reconnecting when it drops."""
     while True:
         try:
             with socket.create_connection(address, timeout=30) as sock:
                 print(f'connected to {address[0]}:{address[1]}', file=sys.stderr)
-                yield from frames_from_avr(sock.makefile('r'))
+                pairs = avr_lines(sock.makefile('r'))
+                yield from (pairs if with_lines else (frame for frame, _ in pairs))
         except OSError as exc:
             print(f'AVR source {address[0]}:{address[1]}: {exc}', file=sys.stderr)
         time.sleep(retry)
@@ -154,6 +192,9 @@ def main(argv=None):
     p.add_argument('--output', action='append', default=[], metavar='LIST',
                    help='comma-separated tcp://host:port or udp://host:port; repeatable '
                         '(e.g. eNMEA2000 and iPads at once, all $PADSB)')
+    p.add_argument('--avr-forward', action='append', default=[], metavar='LIST',
+                   help='eNMEA2000 AVR input (tcp://host:10115) for the received frames as raw AVR; '
+                        'the main app re-emits them on its AVR output port')
     p.add_argument('--ref', type=lambda v: tuple(map(float, v.split(','))), help='receiver lat,lon')
     p.add_argument('--quiet', action='store_true', help='no JSON rows on stdout')
     args = p.parse_args(argv)
@@ -161,9 +202,15 @@ def main(argv=None):
         outputs = [o for value in args.output for o in parse_outputs(value)]
     except ValueError as exc:
         p.error(f'--output: {exc}')
-    rx = Receiver(forward=args.forward, ref=args.ref, outputs=outputs)
+    try:
+        avr_outputs = [o for value in args.avr_forward for o in parse_outputs(value)]
+    except ValueError as exc:
+        p.error(f'--avr-forward: {exc}')
+    rx = Receiver(forward=args.forward, ref=args.ref, outputs=outputs, avr_outputs=avr_outputs)
     for out in rx.outputs:
         print(f'output {out}', file=sys.stderr)
+    for out in rx.avr_outputs:
+        print(f'AVR forward {out}', file=sys.stderr)
     if args.iq:
         with open(args.iq, 'rb') as f:
             frames = ppm.demodulate(f.read())
@@ -172,11 +219,12 @@ def main(argv=None):
     elif args.rtlsdr is not None:
         frames = demodulated(rtltcp.usb(args.rtlsdr, ppm.RATE))
     elif args.avr_file:
-        frames = frames_from_avr(sys.stdin if args.avr_file == '-' else open(args.avr_file))
+        frames = avr_lines(sys.stdin if args.avr_file == '-' else open(args.avr_file))
     else:
-        frames = avr_tcp(args.avr_tcp)
-    for frame in frames:
-        row = rx.handle(frame)
+        frames = avr_tcp(args.avr_tcp, with_lines=True)
+    for item in frames:
+        frame, line = item if isinstance(item, tuple) else (item, None)
+        row = rx.handle(frame, line)
         if row and not args.quiet:
             print(json.dumps(row, ensure_ascii=False), flush=True)
     print(json.dumps(rx.stats), file=sys.stderr)

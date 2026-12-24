@@ -35,6 +35,8 @@ flowchart TD
  R -->|JSON行（eNMEA2000イベント形式）| J["保存・解析"]
  R -->|$PADSB TCP 10111| A["eNMEA2000本体"]
  R -->|$PADSB UDP/TCP（複数可）| I["iPad版など"]
+ R -->|AVR生フレーム TCP 10115<br/>--avr-forward・CRC正のみ| A
+ A -->|AVR TCP 10121| X["tar1090 / readsb / VRS"]
  A --> G["Cesium GIS / PostgreSQL"]
 ```
 
