@@ -45,7 +45,12 @@ flowchart TD
  S["ADS-Bシミュレータ"] -->|AVR 30002| U["ADS-B送信模擬部"]
  U -->|RTL-TCP I/Q 1236| V["ADS-B受信部"]
  V -->|$PADSB TCP 10111| A
+ A -->|原文 TCP 10120 / UDP| O["OpenCPN・外部解析系"]
+ A -->|/api/export/nmea| N["NMEA原文ファイル"]
+ V -->|AVR TCP 30102| X["tar1090・VRS等"]
 ```
+
+本体とADS-B受信部は、受信した形式のまま外部へ出力できます（不正な行・CRC不正のフレームは出さない。既定は端末内のみ）。詳細は [READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力) と [adsb/README.md](../adsb/README.md) を参照してください。
 
 5つのComposeプロジェクト（本体、エミュレータ、SDR受信部、SDR送信模擬部、ADS-B）は独立しています。連接は共有Dockerネットワークではなく `host.docker.internal` とホスト公開ポートを通ります。SDR受信部内部の `ais-receiver → nmea-router` は内部UDP 10112で接続します。
 
