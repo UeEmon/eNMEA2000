@@ -16,7 +16,8 @@ jobs:
       - run: cfn-lint aws/cloudformation.json
       - run: bash -n start.sh Loop-Back.sh aws/bootstrap.sh scripts/backup.sh scripts/show-tokens.sh
   docker:
-    runs-on: ubuntu-latest
+    # Playwright has no Chromium build for ubuntu-latest (26.04) yet; keep the browser tests on 24.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
