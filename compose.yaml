@@ -9,6 +9,7 @@ services:
       - "${WEB_BIND:-127.0.0.1}:18081:80/tcp"
       - "${UDP_BIND:-0.0.0.0}:10110:10110/udp"
       - "${TCP_BIND:-0.0.0.0}:10111:10111/tcp"
+      - "${RAW_OUT_BIND:-127.0.0.1}:10120:10120/tcp"
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     environment:
@@ -17,6 +18,10 @@ services:
       DATA_DIR: /data
       COOKIE_SECURE: "false"
       UDP_ALLOW_CIDRS: ${UDP_ALLOW_CIDRS:-}
+      RAW_OUT_PORT: "10120"
+      RAW_OUT_UDP: ${RAW_OUT_UDP:-}
+      RAW_OUT_ALLOW_CIDRS: ${RAW_OUT_ALLOW_CIDRS:-}
+      RAW_OUT_VALID_ONLY: ${RAW_OUT_VALID_ONLY:-false}
     volumes:
       - raw-data:/data
     depends_on:

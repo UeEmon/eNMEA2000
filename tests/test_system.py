@@ -211,8 +211,11 @@ def client(tmp_path_factory):
         s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
     with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as tcp:
         tcp.bind(('127.0.0.1',0)); tcp_port=tcp.getsockname()[1]
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as raw:
+        raw.bind(('127.0.0.1',0)); raw_port=raw.getsockname()[1]
     os.environ.update(APP_TOKEN='test-token-with-at-least-24-chars',DATA_DIR=str(root),
-                      DATABASE_URL=f'sqlite:///{root}/test.db',UDP_PORT=str(port),TCP_PORT=str(tcp_port))
+                      DATABASE_URL=f'sqlite:///{root}/test.db',UDP_PORT=str(port),TCP_PORT=str(tcp_port),
+                      RAW_OUT_PORT=str(raw_port))
     import app.main as main
     from fastapi.testclient import TestClient
     with TestClient(main.app) as c: yield c,main,port
@@ -479,3 +482,50 @@ def test_retention_settings_default_update_and_purge(client):
     assert c.get('/api/events',params={'source':'old'}).json()==[]
     assert main.state.store.get_setting('retention')=={'hours':2,'auto_delete':True}
     c.put('/api/retention',json={'hours':24,'auto_delete':True})
+
+
+def test_raw_output_relays_received_text_unchanged_and_exports_it(client):
+    c,main,_=client;login(c)
+    adsb='$'+'PADSB,86D3A2,ANA456,35.600000,139.800000,8000,300.0,90.0,0,3'
+    adsb+='*'+checksum(adsb[1:])
+    sent=[GGA, adsb, sentence('GPXYZ,raw,as,is'), GGA[:-2]+'00',
+          '!AIVDM,1,1,,B,0S9edj0P03PecbBN`ja@0?w42cFC,0*7C']
+    with socket.create_connection(('127.0.0.1',main.state.relay.port),timeout=5) as out:
+        for _ in range(200):
+            if c.get('/api/stats').json()['raw_out']['raw_out_clients']==1: break
+            time.sleep(.01)
+        with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+            sock.sendall(''.join(line+'\r\n' for line in sent).encode())
+        received=b''
+        while received.count(b'\r\n')<len(sent): received+=out.recv(65536)
+    assert received.decode().split('\r\n')[:-1]==sent
+    stats=c.get('/api/stats').json()['raw_out']
+    assert stats['raw_out_sentences']>=len(sent) and stats['raw_out_dropped']==0
+    exported=c.get('/api/export/nmea')
+    assert exported.headers['content-type'].startswith('text/plain')
+    lines=exported.text.split('\r\n')
+    assert all(line in lines for line in sent)
+    assert c.get('/api/export/nmea?icao=86D3A2').text==adsb+'\r\n'
+    assert GGA[:-2]+'00' not in c.get('/api/export/nmea?valid_only=true').text.split('\r\n')
+    assert c.get('/api/export/xml').status_code==400
+
+def test_raw_output_udp_destinations_and_loop_guard():
+    import asyncio
+    from app.relay import RawRelay, parse_destinations
+    assert parse_destinations('udp://192.168.1.30:10110, host.docker.internal:2000')==[
+        ('192.168.1.30',10110),('host.docker.internal',2000)]
+    for bad in ('127.0.0.1:10110','localhost:10110','nohost','x:99999'):
+        with pytest.raises(ValueError): parse_destinations(bad,10110)
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as rx:
+        rx.bind(('127.0.0.1',0)); rx.settimeout(2)
+        async def run():
+            relay=RawRelay(0,udp=[('127.0.0.1',rx.getsockname()[1])],valid_only=True)
+            await relay.start()
+            relay.publish([{'raw':GGA+'\r\n','checksum_valid':True},{'raw':GGA[:-2]+'00','checksum_valid':False}])
+            await asyncio.sleep(.05); await relay.stop()
+            return relay.metrics
+        metrics=asyncio.run(run())
+        assert rx.recv(1024)==(GGA+'\r\n').encode()
+        rx.settimeout(.1)
+        with pytest.raises(socket.timeout): rx.recv(1024)
+    assert metrics['raw_out_sentences']==1
