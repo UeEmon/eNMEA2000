@@ -8,4 +8,4 @@ printf '\n管理トークン（他人に見せないでください。各画面�
 printf '  本体          http://localhost:18081  APP_TOKEN     %s\n' "$(env_value .env APP_TOKEN)"
 printf '  SDR受信部     http://localhost:%s  SDR_TOKEN     %s\n' "$(env_port sdr/.env SDR_WEB_PORT 18082)" "$(env_value sdr/.env SDR_TOKEN)"
 printf '  SDR送信模擬部 http://localhost:%s  SDR_TX_TOKEN  %s\n' "$(env_port sdr-tx/.env SDR_TX_WEB_PORT 18083)" "$(env_value sdr-tx/.env SDR_TX_TOKEN)"
-printf '  NMEAエミュレータ（http://localhost:8090）とADS-B環境はトークン不要です。\n'
+printf '  NMEAエミュレータ（http://localhost:%s）とADS-B環境はトークン不要です。\n' "$(env_port .env EMULATOR_WEB_PORT 8090)"

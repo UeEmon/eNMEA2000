@@ -69,6 +69,7 @@ AISとADS-Bをすべて一度に起動します。ADS-Bは [adsb/](adsb/README.m
 | SDR送信模擬部 | http://localhost:18083 | `sdr-tx/.env` の `SDR_TX_TOKEN` |
 
 他のアプリが18082／18083を使っている場合は、`sdr/.env` の `SDR_WEB_PORT`、`sdr-tx/.env` の `SDR_TX_WEB_PORT` を空いている番号に変えて `bash Loop-Back.sh` を再実行します（例：`SDR_WEB_PORT=18092`、`SDR_TX_WEB_PORT=18093`）。起動完了時の表示も変更後の番号になります。
+本体のNMEA受信（TCP 10111）、NMEAエミュレータのWeb（8090）、ADS-BシミュレータのWeb（8091）が他のアプリと重なる場合は、ルートの `.env` に `TCP_HOST_PORT`・`EMULATOR_WEB_PORT`・`ADSB_WEB_PORT` を書いて再実行します（例：`TCP_HOST_PORT=10131`、`EMULATOR_WEB_PORT=18090`、`ADSB_WEB_PORT=18091`）。SDR受信部・ADS-B受信部・エミュレータの送り先も自動で合わせます。外部機器から本体へ送る場合も変更後の番号を使います。
 
 起動後、次の経路を自動設定し、本体の受信、SDR受信、変調を開始します。
 

@@ -7,10 +7,10 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "${EMULATOR_WEB_BIND:-127.0.0.1}:8090:8090/tcp"
+      - "${EMULATOR_WEB_BIND:-127.0.0.1}:${EMULATOR_WEB_PORT:-8090}:8090/tcp"
     environment:
       NMEA_TARGET_HOST: ${NMEA_TARGET_HOST:-host.docker.internal}
-      NMEA_TARGET_PORT: ${NMEA_TARGET_PORT:-10111}
+      NMEA_TARGET_PORT: ${NMEA_TARGET_PORT:-${TCP_HOST_PORT:-10111}}
       NMEA_TARGET_PROTOCOL: ${NMEA_TARGET_PROTOCOL:-tcp}
       NMEA_OUTPUT_FILE: /data/output.json
     volumes:

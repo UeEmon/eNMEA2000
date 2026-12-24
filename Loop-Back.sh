@@ -38,6 +38,15 @@ if [ ! -f .env ] || [ ! -f sdr/.env ] || [ ! -f sdr-tx/.env ]; then
     'import runpy; [runpy.run_path(p, run_name="__main__") for p in ("scripts/setup.py", "sdr/setup.py", "sdr-tx/setup.py")]'
 fi
 
+# Ports: the shell environment wins over the project's .env, as in docker compose.
+env_port() { local v="${!2:-}"; [ -n "$v" ] || v="$(sed -n "s/^$2=//p" "$ROOT/$1" 2>/dev/null | tail -n 1)"; printf '%s' "${v:-$3}"; }
+# Host ports that may clash with other apps, set once in the root .env and handed to every stack.
+TCP_HOST_PORT="$(env_port .env TCP_HOST_PORT 10111)"
+EMULATOR_WEB_PORT="$(env_port .env EMULATOR_WEB_PORT 8090)"
+ADSB_WEB_PORT="$(env_port .env ADSB_WEB_PORT 8091)"
+ENMEA_TARGET="${ENMEA_TARGET:-host.docker.internal:$TCP_HOST_PORT}"
+export TCP_HOST_PORT EMULATOR_WEB_PORT ADSB_WEB_PORT ENMEA_TARGET
+
 compose_in() (
   cd "$ROOT/$1"
   shift
@@ -59,7 +68,7 @@ phase='SDR連接設定'
 compose_in . exec -T app python - main < scripts/configure-sdr-chain.py
 compose_in sdr-tx exec -T modulator python - transmitter-config < scripts/configure-sdr-chain.py
 compose_in emulator exec -T emulator python - emulator < scripts/configure-sdr-chain.py
-compose_in sdr exec -T -e AIS_RTL_TCP="$AIS_RTL_TCP" -e AIS_OUTPUTS="$AIS_OUTPUTS" nmea-router python - receiver < scripts/configure-sdr-chain.py
+compose_in sdr exec -T -e AIS_RTL_TCP="$AIS_RTL_TCP" -e AIS_OUTPUTS="$AIS_OUTPUTS" -e MAIN_TCP_PORT="$TCP_HOST_PORT" nmea-router python - receiver < scripts/configure-sdr-chain.py
 if [ -z "$AIS_RTL_TCP" ]; then
   compose_in sdr-tx exec -T modulator python - transmitter-start < scripts/configure-sdr-chain.py
 fi
@@ -78,27 +87,25 @@ if [ "${ADSB_ENABLE:-1}" != 0 ]; then
   adsb_started=1
 fi
 
-# Web ports: the shell environment wins over each project's .env, as in docker compose.
-env_port() { local v="${!2:-}"; [ -n "$v" ] || v="$(sed -n "s/^$2=//p" "$ROOT/$1" 2>/dev/null | tail -n 1)"; printf '%s' "${v:-$3}"; }
 sdr_port="$(env_port sdr/.env SDR_WEB_PORT 18082)"
 sdr_tx_port="$(env_port sdr-tx/.env SDR_TX_WEB_PORT 18083)"
 printf '\n全環境の起動が完了しました。接続先:\n'
 printf '  本体             http://localhost:18081  (.env の APP_TOKEN)\n'
-printf '  NMEAエミュレータ http://localhost:8090\n'
+printf '  NMEAエミュレータ http://localhost:%s\n' "$EMULATOR_WEB_PORT"
 printf '  SDR受信部        http://localhost:%s  (sdr/.env の SDR_TOKEN)\n' "$sdr_port"
 printf '  SDR送信模擬部    http://localhost:%s  (sdr-tx/.env の SDR_TX_TOKEN)\n' "$sdr_tx_port"
-printf '他のアプリとポートが衝突する場合は sdr/.env の SDR_WEB_PORT、sdr-tx/.env の SDR_TX_WEB_PORT で変更できます。\n'
+printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・EMULATOR_WEB_PORT・ADSB_WEB_PORT、sdr/.env の SDR_WEB_PORT、sdr-tx/.env の SDR_TX_WEB_PORT で変更できます。\n'
 if [ -n "$AIS_RTL_TCP" ]; then
-  printf 'AIS: 実機RTL-SDR（rtl_tcp %s, 162 MHz）→ SDR受信部 → TCP:10111 → 本体。SDR受信は開始済みです。\n' "$AIS_RTL_TCP"
+  printf 'AIS: 実機RTL-SDR（rtl_tcp %s, 162 MHz）→ SDR受信部 → TCP:%s → 本体。SDR受信は開始済みです。\n' "$AIS_RTL_TCP" "$TCP_HOST_PORT"
 else
-  printf '連接: NMEAエミュレータ → TCP:10113 → SDR送信模擬部 → RTL-TCP:1235 → SDR受信部 → TCP:10111 → 本体\n'
+  printf '連接: NMEAエミュレータ → TCP:10113 → SDR送信模擬部 → RTL-TCP:1235 → SDR受信部 → TCP:%s → 本体\n' "$TCP_HOST_PORT"
   printf 'SDR受信と変調は開始済みです。NMEAエミュレータのWeb画面でデータ送信を開始してください。\n'
 fi
 if [ -n "$adsb_started" ] && [ -n "$ADSB_RTL_TCP" ]; then
-  printf 'ADS-B: 実機RTL-SDR（rtl_tcp %s, 1090 MHz）→ ADS-B受信部 → $PADSB TCP:10111 → 本体。\n' "$ADSB_RTL_TCP"
+  printf 'ADS-B: 実機RTL-SDR（rtl_tcp %s, 1090 MHz）→ ADS-B受信部 → $PADSB TCP:%s → 本体。\n' "$ADSB_RTL_TCP" "$TCP_HOST_PORT"
 elif [ -n "$adsb_started" ]; then
-  printf 'ADS-B: シミュレータ → SDR送信模擬部（RTL-TCP:1236）→ ADS-B受信部 → $PADSB TCP:10111 → 本体。航空機は地図に表示されます。\n'
-  printf '  ADS-Bシミュレータ http://localhost:8091  (複数機の諸元を一括設定)\n'
+  printf 'ADS-B: シミュレータ → SDR送信模擬部（RTL-TCP:1236）→ ADS-B受信部 → $PADSB TCP:%s → 本体。航空機は地図に表示されます。\n' "$TCP_HOST_PORT"
+  printf '  ADS-Bシミュレータ http://localhost:%s  (複数機の諸元を一括設定)\n' "$ADSB_WEB_PORT"
 else
   printf 'ADS-B環境は起動していません（ADSB_ENABLE=0）。\n'
 fi
