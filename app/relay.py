@@ -2,6 +2,8 @@
 
 TCP: any number of clients connect to RAW_OUT_PORT and receive every live sentence, CRLF terminated,
 in receive order. UDP: each sentence is also sent as one datagram to every RAW_OUT_UDP destination.
+Invalid input is never relayed: only lines with a verified checksum that did not fail parsing
+(see is_valid) go out, while their text stays byte-for-byte as received.
 A slow TCP client never stalls ingest: its bounded queue drops the oldest output and counts it.
 """
 import asyncio
@@ -37,21 +39,32 @@ def _is_loopback(host):
     return False
 
 
+def is_valid(row):
+    """Checksum verified and not rejected by the parser (ok, unsupported, or an AIS fragment awaiting its pair)."""
+    return row.get('checksum_valid') is True and row.get('status') != 'error'
+
+
+def raw_line(row):
+    """The received text plus CRLF, or None when the row must not be output."""
+    raw = (row.get('raw') or '').rstrip('\r\n')
+    return raw + '\r\n' if raw and is_valid(row) else None
+
+
 class _Sender(asyncio.DatagramProtocol):
     def __init__(self, relay): self.relay = relay
     def error_received(self, exc): self.relay.metrics['raw_out_udp_errors'] += 1
 
 
 class RawRelay:
-    def __init__(self, port=0, host='0.0.0.0', udp=(), allow=(), valid_only=False, queue_size=2000):
+    def __init__(self, port=0, host='0.0.0.0', udp=(), allow=(), queue_size=2000):
         self.port, self.host, self.destinations = port, host, list(udp)
-        self.allow, self.valid_only, self.queue_size = list(allow), valid_only, queue_size
+        self.allow, self.queue_size = list(allow), queue_size
         self.clients = {}
         self.server = None
         self.transport = None
         self.targets = []
         self.metrics = {'raw_out_clients': 0, 'raw_out_sentences': 0, 'raw_out_dropped': 0,
-                        'raw_out_rejected': 0, 'raw_out_udp_errors': 0}
+                        'raw_out_invalid_skipped': 0, 'raw_out_rejected': 0, 'raw_out_udp_errors': 0}
 
     async def start(self):
         if self.port:
@@ -77,10 +90,9 @@ class RawRelay:
 
     def lines(self, rows):
         for row in rows:
-            raw = (row.get('raw') or '').rstrip('\r\n')
-            if not raw: continue
-            if self.valid_only and row.get('checksum_valid') is not True: continue
-            yield raw + '\r\n'
+            line = raw_line(row)
+            if line: yield line
+            elif row.get('raw'): self.metrics['raw_out_invalid_skipped'] += 1
 
     def publish(self, rows):
         if not self.clients and not self.targets: return

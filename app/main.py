@@ -21,7 +21,7 @@ from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
 from .parser import Decoder, SENTENCE, utcnow
 from .store import Store, WatchConflict
-from .relay import RawRelay, parse_destinations
+from .relay import RawRelay, parse_destinations, raw_line
 
 log = logging.getLogger('nmea')
 DATA = Path(os.getenv('DATA_DIR', './data'))
@@ -39,7 +39,6 @@ ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('UDP_ALLOW_CIDRS', '
 RAW_OUT_PORT = int(os.getenv('RAW_OUT_PORT', '10120'))
 RAW_OUT_UDP = parse_destinations(os.getenv('RAW_OUT_UDP', ''), UDP_PORT)
 RAW_OUT_ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('RAW_OUT_ALLOW_CIDRS', '').split(',') if v.strip()]
-RAW_OUT_VALID_ONLY = os.getenv('RAW_OUT_VALID_ONLY', 'false').lower() == 'true'
 
 class Runtime:
     def __init__(self):
@@ -162,7 +161,7 @@ async def lifespan(app):
     loop = asyncio.get_running_loop()
     state.transport, _ = await loop.create_datagram_endpoint(lambda: UDP(state), local_addr=('0.0.0.0', UDP_PORT))
     state.tcp_server = await asyncio.start_server(handle_tcp, host='0.0.0.0', port=TCP_PORT, limit=16384)
-    state.relay = RawRelay(RAW_OUT_PORT, udp=RAW_OUT_UDP, allow=RAW_OUT_ALLOW, valid_only=RAW_OUT_VALID_ONLY)
+    state.relay = RawRelay(RAW_OUT_PORT, udp=RAW_OUT_UDP, allow=RAW_OUT_ALLOW)
     await state.relay.start()
     worker = asyncio.create_task(state.consume())
     retention = asyncio.create_task(retention_loop())
@@ -286,7 +285,7 @@ async def stats():
             'tcp_port':TCP_PORT,
             'raw_out':{'tcp_port':state.relay.port if state.relay else None,
                        'udp_destinations':[f'{h}:{p}' for h,p in RAW_OUT_UDP],
-                       'valid_only':RAW_OUT_VALID_ONLY, **(state.relay.metrics if state.relay else {})},
+                       **(state.relay.metrics if state.relay else {})},
             'ais_pending':len(state.decoder.groups), 'ais_expired':state.decoder.expired}
 
 @app.post('/api/udp/{action}')
@@ -461,7 +460,7 @@ async def upload(request: Request, filename: str=Query('input.log',max_length=20
 
 @app.get('/api/export/{fmt}')
 async def export(fmt:str, source:str|None=None, mmsi:str|None=None,
-                 icao:str|None=Query(None,pattern=r'^[0-9A-F]{6}$'), valid_only:bool=False):
+                 icao:str|None=Query(None,pattern=r'^[0-9A-F]{6}$')):
     if fmt not in ('jsonl','geojson','nmea'): raise HTTPException(400,'jsonl / geojson / nmea')
     # Freeze an ID upper boundary so export terminates during continuous ingest.
     latest = await asyncio.to_thread(state.store.recent,1)
@@ -476,9 +475,9 @@ async def export(fmt:str, source:str|None=None, mmsi:str|None=None,
                 after=row['id']
                 if after > upper: break
                 if fmt == 'nmea':
-                    # Received text unchanged, one sentence per CRLF line (same rule as the live relay).
-                    raw=(row.get('raw') or '').rstrip('\r\n')
-                    if raw and (not valid_only or row.get('checksum_valid') is True): yield raw+'\r\n'
+                    # Received text unchanged, invalid lines left out (same rule as the live relay).
+                    line=raw_line(row)
+                    if line: yield line
                 elif fmt == 'jsonl': yield json.dumps(row,ensure_ascii=False)+'\n'
                 elif row['latitude'] is not None and row['longitude'] is not None:
                     obj={'type':'Feature','geometry':{'type':'Point','coordinates':[row['longitude'],row['latitude']]},

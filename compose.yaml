@@ -21,7 +21,6 @@ services:
       RAW_OUT_PORT: "10120"
       RAW_OUT_UDP: ${RAW_OUT_UDP:-}
       RAW_OUT_ALLOW_CIDRS: ${RAW_OUT_ALLOW_CIDRS:-}
-      RAW_OUT_VALID_ONLY: ${RAW_OUT_VALID_ONLY:-false}
     volumes:
       - raw-data:/data
     depends_on:

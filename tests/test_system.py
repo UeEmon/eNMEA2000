@@ -488,25 +488,26 @@ def test_raw_output_relays_received_text_unchanged_and_exports_it(client):
     c,main,_=client;login(c)
     adsb='$'+'PADSB,86D3A2,ANA456,35.600000,139.800000,8000,300.0,90.0,0,3'
     adsb+='*'+checksum(adsb[1:])
-    sent=[GGA, adsb, sentence('GPXYZ,raw,as,is'), GGA[:-2]+'00',
-          '!AIVDM,1,1,,B,0S9edj0P03PecbBN`ja@0?w42cFC,0*7C']
+    sent=[GGA, adsb, sentence('GPXYZ,raw,as,is'), '!AIVDM,1,1,,B,0S9edj0P03PecbBN`ja@0?w42cFC,0*7C']
+    invalid=[GGA[:-2]+'00', GGA.split('*')[0], sentence('PADSB,86D3A2,ANA456,95,139,1,1,1,1,3')]
     with socket.create_connection(('127.0.0.1',main.state.relay.port),timeout=5) as out:
         for _ in range(200):
             if c.get('/api/stats').json()['raw_out']['raw_out_clients']==1: break
             time.sleep(.01)
         with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
-            sock.sendall(''.join(line+'\r\n' for line in sent).encode())
+            mixed=[sent[0],invalid[0],sent[1],invalid[1],sent[2],invalid[2],sent[3]]
+            sock.sendall(''.join(line+'\r\n' for line in mixed).encode())
         received=b''
         while received.count(b'\r\n')<len(sent): received+=out.recv(65536)
     assert received.decode().split('\r\n')[:-1]==sent
     stats=c.get('/api/stats').json()['raw_out']
     assert stats['raw_out_sentences']>=len(sent) and stats['raw_out_dropped']==0
+    assert stats['raw_out_invalid_skipped']>=len(invalid)
     exported=c.get('/api/export/nmea')
     assert exported.headers['content-type'].startswith('text/plain')
     lines=exported.text.split('\r\n')
-    assert all(line in lines for line in sent)
+    assert all(line in lines for line in sent) and not any(line in lines for line in invalid)
     assert c.get('/api/export/nmea?icao=86D3A2').text==adsb+'\r\n'
-    assert GGA[:-2]+'00' not in c.get('/api/export/nmea?valid_only=true').text.split('\r\n')
     assert c.get('/api/export/xml').status_code==400
 
 def test_raw_output_udp_destinations_and_loop_guard():
@@ -519,13 +520,15 @@ def test_raw_output_udp_destinations_and_loop_guard():
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as rx:
         rx.bind(('127.0.0.1',0)); rx.settimeout(2)
         async def run():
-            relay=RawRelay(0,udp=[('127.0.0.1',rx.getsockname()[1])],valid_only=True)
+            relay=RawRelay(0,udp=[('127.0.0.1',rx.getsockname()[1])])
             await relay.start()
-            relay.publish([{'raw':GGA+'\r\n','checksum_valid':True},{'raw':GGA[:-2]+'00','checksum_valid':False}])
+            relay.publish([{'raw':GGA+'\r\n','checksum_valid':True,'status':'ok'},
+                           {'raw':GGA[:-2]+'00','checksum_valid':False,'status':'error'},
+                           {'raw':GGA,'checksum_valid':True,'status':'error'}])
             await asyncio.sleep(.05); await relay.stop()
             return relay.metrics
         metrics=asyncio.run(run())
         assert rx.recv(1024)==(GGA+'\r\n').encode()
         rx.settimeout(.1)
         with pytest.raises(socket.timeout): rx.recv(1024)
-    assert metrics['raw_out_sentences']==1
+    assert metrics['raw_out_sentences']==1 and metrics['raw_out_invalid_skipped']==2
