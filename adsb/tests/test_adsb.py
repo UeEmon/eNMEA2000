@@ -1,6 +1,7 @@
 import itertools
 import socket
 import threading
+import time
 import pytest
 from adsb import mapping, modes, ppm, receiver, simulator
 from adsb.tracker import Tracker
@@ -171,3 +172,33 @@ def test_receiver_sends_to_several_outputs():
     assert got and got[0].startswith('$PADSB,840123,')
     assert udp.recv(1024).startswith(b'$PADSB,840123,')
     assert rx.outputs[0].stats['failures'] == 1 and rx.outputs[1].stats['sent'] == 1
+
+
+def test_raw_avr_output_passes_only_crc_valid_frames_unchanged():
+    """Received frames go out as raw AVR: the AVR line as received, *HEX; for I/Q; bad CRC never."""
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(('127.0.0.1', 0))
+    udp.settimeout(5)
+    server = receiver.RawServer(0, host='127.0.0.1')
+    client = socket.create_connection(('127.0.0.1', server.port), timeout=5)
+    for _ in range(200):
+        if server.stats['clients']:
+            break
+        time.sleep(.01)
+    rx = receiver.Receiver(raw_outputs=receiver.parse_outputs(f'udp://127.0.0.1:{udp.getsockname()[1]}'),
+                           raw_server=server)
+    stamped = '@0123456789AB' + POS_EVEN + ';'
+    corrupt = POS_EVEN[:-1] + ('0' if POS_EVEN[-1] != '0' else '1')
+    for frame, line in receiver.avr_lines([f'*{IDENT};', f'*{corrupt};', stamped, '*8D4840D6;']):
+        rx.handle(frame, line)
+    rx.handle(IDENT.lower())                     # demodulated from I/Q: no original line
+    expected = [f'*{IDENT};', stamped, f'*{IDENT};']
+    assert [udp.recv(1024).decode() for _ in expected] == [e + '\r\n' for e in expected]
+    data = b''
+    while data.count(b'\r\n') < len(expected):
+        data += client.recv(4096)
+    assert data.decode().split('\r\n')[:-1] == expected
+    assert rx.stats['raw_sent'] == 3 and rx.stats['raw_rejected'] == 2
+    assert not receiver.crc_ok(corrupt) and receiver.crc_ok(IDENT) and not receiver.crc_ok('ZZ' * 14)
+    client.close()
+    server.close()

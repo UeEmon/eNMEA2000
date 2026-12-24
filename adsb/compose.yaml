@@ -56,7 +56,11 @@ services:
     #   --rtltcp host.docker.internal:1234 (real RTL-SDR via rtl_tcp on the host),
     #   --avr-tcp host:30002 (dump1090/readsb raw output)
     command: ["python", "-m", "adsb.receiver", "${ADSB_INPUT:---rtltcp}", "${ADSB_SOURCE:-sdr-tx:1236}",
-              "--output", "${ADSB_OUTPUTS:-tcp://${ENMEA_TARGET:-host.docker.internal:10111}}", "--quiet"]
+              "--output", "${ADSB_OUTPUTS:-tcp://${ENMEA_TARGET:-host.docker.internal:10111}}",
+              "--raw-listen", "30102", "--raw-output", "${ADSB_RAW_OUTPUTS:-}", "--quiet"]
+    ports:
+      # Received frames as raw AVR (*HEX;, CRC-valid only) for tar1090/readsb/VRS. No login: localhost by default.
+      - "${ADSB_RAW_BIND:-127.0.0.1}:${ADSB_RAW_PORT:-30102}:30102/tcp"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

@@ -179,7 +179,7 @@ CI成果物はシミュレータ用 `.app` で、実機へ直接導入できるI
 |---|---|
 | 本体ログイン・統計・受信 | `/api/login`、`/api/stats`、`/api/udp/start`・`stop` |
 | 本体履歴・ファイル・出力 | `/api/events`、`/api/files`、`/api/jobs`、`/api/export/{fmt}`（jsonl・geojson・nmea）、`/ws` |
-| 受信原文の中継 | TCP 10120（`RAW_OUT_*`、既定は端末内のみ）、`RAW_OUT_UDP` の宛先へUDP送信 |
+| 受信原文の中継 | 本体：TCP 10120（`RAW_OUT_*`、既定は端末内のみ）、`RAW_OUT_UDP` の宛先へUDP送信。ADS-B受信部：AVR生フレームをTCP 30102（`ADSB_RAW_*`）。どちらも不正な行・フレームは出さない |
 | 監視管理・通知・選択位置 | `/api/watchlist`、`/api/watch-alerts`、`/api/vessels/{mmsi}/position` |
 | 履歴削除 | `DELETE /api/data`、確認文字列とexpected_total必須 |
 | 保存期間・自動削除 | `GET`/`PUT /api/retention`、初期値24時間・自動削除有効 |

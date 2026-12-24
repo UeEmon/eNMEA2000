@@ -6,7 +6,8 @@ services:
   receiver:
     user: "0:0"
     command: ["python", "-m", "adsb.receiver", "--rtlsdr", "${ADSB_USB_DEVICE:-0}",
-              "--output", "${ADSB_OUTPUTS:-tcp://${ENMEA_TARGET:-host.docker.internal:10111}}", "--quiet"]
+              "--output", "${ADSB_OUTPUTS:-tcp://${ENMEA_TARGET:-host.docker.internal:10111}}",
+              "--raw-listen", "30102", "--raw-output", "${ADSB_RAW_OUTPUTS:-}", "--quiet"]
     device_cgroup_rules:
       - "c 189:* rmw"
     volumes:
