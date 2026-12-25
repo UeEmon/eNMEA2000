@@ -28,6 +28,7 @@ AIS系の各構成に、ADS-B側の同じ役割の部品を置きます。
 
 ```mermaid
 flowchart TD
+ K["他のプログラム<br/>KAI-ORCAS など"] -->|$PADSB TCP 30010| S
  S["ADS-Bシミュレータ<br/>adsb.simulator"] -->|AVR TCP 30002| T["SDR送信模擬部<br/>adsb.sdrtx"]
  T -->|rtl_tcp CU8 I/Q 2Msps<br/>TCP 1236（既定）| R["ADS-B受信部<br/>adsb.receiver"]
  U["実機RTL-SDR<br/>rtl_tcp :1234 / USB直結"] -->|CU8 I/Q 2Msps| R
@@ -125,6 +126,15 @@ ADS-BはAISとは別のデータとして扱います。航空機をAIS Type 9�
 - API：`GET /api/aircraft`（現在状態）、`PUT /api/aircraft`（`{"aircraft": [...]}` で一括置換）、`POST /api/aircraft/random`（`count`・`lat`・`lon`・`radius_nm` で乱数生成）。書込みは `Content-Type: application/json` のみ受け付けます。
 - 範囲：緯度±90、経度±180、高度0〜50000 ft、速度0〜1000 kt、針路0〜360°、昇降率±32000 ft/min、カテゴリ0〜7、最大500機（DF17で表せる範囲）。
 
+### 6.3 他のプログラムの機体（`adsb.external`）
+
+- `python -m adsb.simulator --external-tcp 30010`、Composeでは `localhost:30010`（`ADSB_EXTERNAL_PORT`）です。KAI-ORCASの設標者（A/C）など、他のシミュレーションが飛ばす機体を、このシミュレータの機体と同じ経路（AVR → I/Q → 受信部 → 本体）に入れます。
+- 形式は5.2節の `$PADSB` をそのまま使い、1行1文、1機につき毎秒1回を目安に送ります。昇降率とカテゴリは空でもよく、ほかの項目は必須です。チェックサムや範囲（6.2節と同じ）が合わない文は捨てます。
+- 推測航法は行わず、最後に受けた位置を0.5秒ごとに送信します。30秒届かなければ消します。
+- 6.2節の機体群とは別に持ち、一括適用・乱数生成・保存の対象にしません。Web画面の「現在の推測位置」には「外部」と表示します。ICAOが重なったときは外部の機体を優先します。
+- DF17で表すため、高度は25 ft、速度は1 kt単位になります。
+- 受信部を実機のRTL-SDRへ切り替えている間は、この経路の機体は本体に届きません。
+
 **I/Qはソフトウェア試験専用です。1090 MHzでの電波発射は電波法上許されません。** eNMEA2000のSDR送信模擬部と同様、RF送信機・アンテナへは出力しません。
 
 ## 7. 使い方
@@ -166,6 +176,7 @@ docker compose up -d --build --wait
 |---|---|---|
 | `ADSB_COUNT` / `ADSB_LAT` / `ADSB_LON` / `ADSB_RADIUS_NM` | 20 / 35.5494 / 139.7798 / 60 | シミュレータの機数・中心・半径 |
 | `ADSB_BIND` | 127.0.0.1 | シミュレータのAVR出力（30002）とWeb画面の公開先 |
+| `ADSB_EXTERNAL_PORT` | 30010 | 他のプログラムの機体（`$PADSB`）を受けるホスト側ポート（6.3節） |
 | `ADSB_WEB_PORT` | 8091 | シミュレータWeb画面のホスト側ポート（6.2節） |
 | `ADSB_TX_AMPLITUDE` / `ADSB_TX_NOISE` | 0.6 / 0.02 | SDR送信模擬部の振幅・雑音 |
 | `ADSB_INPUT` | `--rtltcp` | 受信部の入力種別（`--rtltcp` または `--avr-tcp`） |

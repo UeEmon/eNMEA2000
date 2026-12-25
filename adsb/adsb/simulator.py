@@ -8,6 +8,9 @@ CU8 I/Q via the PPM modulator.
     python -m adsb.simulator --count 20 --tcp 30002 --web 8091 --state fleet.json
     python -m adsb.simulator --count 5 --seconds 30 --iq traffic.cu8
 
+``--external-tcp`` takes aircraft from another program (adsb.external); they are
+put on the air at the position last received, not dead-reckoned.
+
 ``--web`` serves a page for setting many aircraft at once (adsb.simweb).
 Every aircraft is dead-reckoned from its last position, speed, track and
 vertical rate as time passes.
@@ -84,6 +87,7 @@ class Aircraft:
 MAX_ALT_FT = 50000
 SAVE_EVERY_S = 10
 MAX_AIRCRAFT = 500
+EXTERNAL_TIMEOUT_S = 30     # an external aircraft not heard of for this long is gone
 CALLSIGN_CHARS = set('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ')
 # name: (low, high) - limits the DF17 encoders can represent
 LIMITS = {'lat': (-90, 90), 'lon': (-180, 180), 'altitude_ft': (0, MAX_ALT_FT), 'speed_kt': (0, 1000),
@@ -186,20 +190,44 @@ class Simulation:
     def __init__(self, planes, centre, radius_nm: float, state_path: str | None = None):
         self.planes, self.centre, self.radius = list(planes), centre, radius_nm
         self.state_path, self.lock, self.sim_time = state_path, threading.Lock(), 0.0
+        self.external = {}      # icao -> (Aircraft, time received), from adsb.external
 
     def tick(self, dt: float) -> list[str]:
         with self.lock:
             frames = []
+            self._expire()
             for ac in self.planes:
                 ac.step(dt, self.centre, self.radius)
+                if ac.icao not in self.external:      # one address, one aircraft
+                    frames += ac.frames()
+            for ac, _ in self.external.values():
+                ac.since_ident += dt
                 frames += ac.frames()
             self.sim_time += dt
             return frames
 
+    def _expire(self):
+        oldest = time.monotonic() - EXTERNAL_TIMEOUT_S
+        self.external = {icao: v for icao, v in self.external.items() if v[1] >= oldest}
+
+    def put_external(self, row: dict):
+        """Add or move an aircraft that another program flies. Raises ValueError."""
+        ac = aircraft_from_dict(row)
+        with self.lock:
+            self._expire()
+            known = self.external.get(ac.icao)
+            if known:
+                ac.odd, ac.since_ident = known[0].odd, known[0].since_ident
+            elif len(self.external) >= MAX_AIRCRAFT:
+                raise ValueError(f'at most {MAX_AIRCRAFT} external aircraft')
+            self.external[ac.icao] = (ac, time.monotonic())
+
     def snapshot(self) -> dict:
         with self.lock:
+            self._expire()
             return {'time': round(self.sim_time, 1), 'centre': {'lat': self.centre[0], 'lon': self.centre[1]},
-                    'radius_nm': self.radius, 'aircraft': [ac.to_dict() for ac in self.planes]}
+                    'radius_nm': self.radius, 'aircraft': [ac.to_dict() for ac in self.planes],
+                    'external': [ac.to_dict() for ac, _ in self.external.values()]}
 
     def replace(self, rows) -> int:
         planes = validate_fleet(rows)
@@ -223,6 +251,7 @@ class Simulation:
         if not self.state_path:
             return
         data = self.snapshot()
+        del data['external']                 # their own program sends them again
         tmp = self.state_path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False)
@@ -251,6 +280,9 @@ def run(args):
     if args.web:
         from . import simweb
         simweb.serve(sim, args.web, args.web_host)
+    if args.external_tcp:
+        from . import external
+        external.serve(sim, args.external_tcp)
     iq_frames, t, dt, saved = [], 0.0, 0.5, 0.0
     while args.seconds is None or t < args.seconds:
         if t - saved >= SAVE_EVERY_S:
@@ -287,6 +319,7 @@ def main(argv=None):
     p.add_argument('--offset', type=float, default=0.0, help='carrier offset Hz')
     p.add_argument('--web', type=int, help='serve the aircraft settings page on this port (e.g. 8091)')
     p.add_argument('--web-host', default='0.0.0.0')
+    p.add_argument('--external-tcp', type=int, help='take $PADSB aircraft from other programs on this TCP port (e.g. 30010)')
     p.add_argument('--state', help='JSON file that keeps the aircraft set from the web page')
     run(p.parse_args(argv))
 

@@ -44,6 +44,7 @@ Dockerの場合は、eNMEA2000本体を起動してから、このディレク�
 | `adsb/mapping.py` | `$PADSB`、eNMEA2000イベント行 |
 | `adsb/simulator.py` | 航空機トラフィック生成（AVR/TCP 30002、CU8 I/Q）、推測航法 |
 | `adsb/simweb.py`、`adsb/static/sim.html` | シミュレータWeb画面・API（8091） |
+| `adsb/external.py` | 他のプログラムの機体を `$PADSB` で受ける口（TCP 30010、設計書6.3節） |
 | `adsb/ppm.py` | 1090 MHz PPM 変調・最小復調（2 Msps） |
 | `adsb/sdrtx.py` | SDR送信模擬部（AVR → PPM I/Q → rtl_tcp 1236） |
 | `adsb/rtltcp.py` | rtl_tcpクライアント、USB RTL-SDR（`rtl_sdr`）入力 |

@@ -7,7 +7,8 @@ Writes also require an Origin (when sent) matching the Host, and a Host that is
 localhost or an IP address, which defeats DNS rebinding.
 
     GET  /                    settings page
-    GET  /api/aircraft        current (dead-reckoned) state of every aircraft
+    GET  /api/aircraft        current (dead-reckoned) state of every aircraft; "external": those
+                              fed by another program (adsb.external), which this page cannot change
     PUT  /api/aircraft        replace the whole fleet: {"aircraft": [{icao, callsign, lat, lon,
                               altitude_ft, speed_kt, track_deg, vertical_rate_fpm, category}, ...]}
     POST /api/aircraft/random {"count": 20, "lat": 35.55, "lon": 139.78, "radius_nm": 60}
