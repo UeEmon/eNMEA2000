@@ -91,11 +91,12 @@
 <section>
 <h2>現在の推測位置</h2>
 <div class="muted"><span id="live-time"></span>　<span id="live-count"></span></div>
+<p class="muted">「外部」は、KAI-ORCASなど他のプログラムが送っている機体です（TCP 30010）。この画面では変えられません。</p>
 <svg id="plot" viewBox="0 0 400 400" role="img" aria-label="位置プロット（北が上）"></svg>
 <div class="wrap">
   <table id="live-table">
     <thead><tr><th>ICAO</th><th>呼出符号</th><th>緯度</th><th>経度</th>
-      <th>高度ft</th><th>速度kt</th><th>針路°</th><th>昇降率ft/min</th></tr></thead>
+      <th>高度ft</th><th>速度kt</th><th>針路°</th><th>昇降率ft/min</th><th>もと</th></tr></thead>
     <tbody></tbody>
   </table>
 </div>
@@ -238,7 +239,7 @@
                    svg('circle', {cx, cy, r: 3, class: 'centre'}),
                    svg('text', {x: cx + 4, y: 14}, 'N'),
                    svg('text', {x: 4, y: 396}, `半径 ${R} NM`)];
-    data.aircraft.forEach(ac => {
+    [...data.aircraft, ...(data.external || [])].forEach(ac => {
       // equirectangular approximation in NM (1° lat = 60 NM); the LLM draft mixed degrees and NM
       const x = cx + (ac.lon - c.lon) * 60 * coslat * scale;
       const y = cy - (ac.lat - c.lat) * 60 * scale;
@@ -249,12 +250,14 @@
   }
   function drawLive(data) {
     $('live-time').textContent = `シミュレーション時刻 ${data.time} 秒`;
-    $('live-count').textContent = `${data.aircraft.length}機`;
-    liveBody.replaceChildren(...data.aircraft.map(ac => {
+    const external = data.external || [];
+    $('live-count').textContent = `${data.aircraft.length}機` + (external.length ? `、外部から${external.length}機` : '');
+    liveBody.replaceChildren(...[...data.aircraft, ...external].map((ac, i) => {
       const tr = document.createElement('tr');
       ['icao','callsign','lat','lon','altitude_ft','speed_kt','track_deg','vertical_rate_fpm'].forEach(k => {
         const td = document.createElement('td'); td.textContent = show(ac[k]); tr.appendChild(td);
       });
+      const from = document.createElement('td'); from.textContent = i < data.aircraft.length ? '設定' : '外部'; tr.appendChild(from);
       return tr;
     }));
   }

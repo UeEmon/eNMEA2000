@@ -44,8 +44,9 @@ env_port() { local v="${!2:-}"; [ -n "$v" ] || v="$(sed -n "s/^$2=//p" "$ROOT/$1
 TCP_HOST_PORT="$(env_port .env TCP_HOST_PORT 10111)"
 EMULATOR_WEB_PORT="$(env_port .env EMULATOR_WEB_PORT 8090)"
 ADSB_WEB_PORT="$(env_port .env ADSB_WEB_PORT 8091)"
+ADSB_EXTERNAL_PORT="$(env_port .env ADSB_EXTERNAL_PORT 30010)"
 ENMEA_TARGET="${ENMEA_TARGET:-host.docker.internal:$TCP_HOST_PORT}"
-export TCP_HOST_PORT EMULATOR_WEB_PORT ADSB_WEB_PORT ENMEA_TARGET
+export TCP_HOST_PORT EMULATOR_WEB_PORT ADSB_WEB_PORT ADSB_EXTERNAL_PORT ENMEA_TARGET
 
 compose_in() (
   cd "$ROOT/$1"
@@ -94,7 +95,7 @@ printf '  本体             http://localhost:18081  (.env の APP_TOKEN)\n'
 printf '  NMEAエミュレータ http://localhost:%s\n' "$EMULATOR_WEB_PORT"
 printf '  SDR受信部        http://localhost:%s  (sdr/.env の SDR_TOKEN)\n' "$sdr_port"
 printf '  SDR送信模擬部    http://localhost:%s  (sdr-tx/.env の SDR_TX_TOKEN)\n' "$sdr_tx_port"
-printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・EMULATOR_WEB_PORT・ADSB_WEB_PORT、sdr/.env の SDR_WEB_PORT、sdr-tx/.env の SDR_TX_WEB_PORT で変更できます。\n'
+printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・EMULATOR_WEB_PORT・ADSB_WEB_PORT・ADSB_EXTERNAL_PORT、sdr/.env の SDR_WEB_PORT、sdr-tx/.env の SDR_TX_WEB_PORT で変更できます。\n'
 if [ -n "$AIS_RTL_TCP" ]; then
   printf 'AIS: 実機RTL-SDR（rtl_tcp %s, 162 MHz）→ SDR受信部 → TCP:%s → 本体。SDR受信は開始済みです。\n' "$AIS_RTL_TCP" "$TCP_HOST_PORT"
 else
@@ -106,6 +107,7 @@ if [ -n "$adsb_started" ] && [ -n "$ADSB_RTL_TCP" ]; then
 elif [ -n "$adsb_started" ]; then
   printf 'ADS-B: シミュレータ → SDR送信模擬部（RTL-TCP:1236）→ ADS-B受信部 → $PADSB TCP:%s → 本体。航空機は地図に表示されます。\n' "$TCP_HOST_PORT"
   printf '  ADS-Bシミュレータ http://localhost:%s  (複数機の諸元を一括設定)\n' "$ADSB_WEB_PORT"
+  printf '  他のプログラム（KAI-ORCASなど）の機体は $PADSB で TCP:%s へ\n' "$ADSB_EXTERNAL_PORT"
 else
   printf 'ADS-B環境は起動していません（ADSB_ENABLE=0）。\n'
 fi
