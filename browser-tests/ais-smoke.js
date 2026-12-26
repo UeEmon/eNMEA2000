@@ -50,6 +50,9 @@ const dgram=require('node:dgram');
       return rows;
     }
     for(const protocol of ['udp','tcp']){
+      // The same frames from another receiver within AIS_DEDUP_SECONDS (10 s) are dropped as
+      // duplicates, so let that window pass before resending them over TCP.
+      if(protocol==='tcp')await new Promise(resolve=>setTimeout(resolve,11000));
       const before=(await (await page.request.get('/api/events?limit=1')).json())[0]?.id||0;
       await new Promise((resolve,reject)=>{
         if(protocol==='udp'){
