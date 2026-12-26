@@ -60,8 +60,7 @@ function showMapQuick(event){if(!globe)return;const rect=globe.canvas.getBoundin
 async function api(url,options={}){const r=await fetch(url,options);if(r.status===401){disconnect();if(!$('login').open)$('login').showModal();throw Error('ログインが必要です')}if(!r.ok){let body=await r.json().catch(()=>({}));throw Error(body.detail||`HTTP ${r.status}`)}return r.json()}
 function disconnect(){active=false;clearInterval(timer);clearTimeout(reconnect);if(socket){socket.onclose=null;socket.close();socket=null}$('light').className='';$('connection').textContent='未接続'}
 function clearDisplay(){clearTrackSelection(false);rows=[];focusedMmsi=null;focusedRow=null;focusRequest++;identityByMmsi.clear();symbolRows.clear();watchAlerts=[];renderAlerts();closeMapQuick();$('rows').replaceChildren();$('detail').textContent='センテンスを選択してください。';$('points').textContent='位置情報を待っています';firstFix=true;if(globe){globe.selectedEntity=undefined;globeEntities.forEach(entity=>globe.entities.remove(entity));globeEntities=[]}}
-// The same AIS transmission heard by several receivers is stored once per receiver; show the first copy only.
-function merge(data){data=data.filter(r=>!r.duplicate_of);retainTrackRows(data);const byId=new Map(rows.map(r=>[r.id,r]));for(const r of [...data].sort((a,b)=>a.id-b.id)){byId.set(r.id,r);
+function merge(data){retainTrackRows(data);const byId=new Map(rows.map(r=>[r.id,r]));for(const r of [...data].sort((a,b)=>a.id-b.id)){byId.set(r.id,r);
   const type=Number(r.decoded?.msg_type),old=r.mmsi&&identityByMmsi.get(r.mmsi);
   if(r.mmsi&&[5,19,24].includes(type)){const identity={...old},name=String(r.decoded.shipname||r.decoded.name||'').replace(/^[@\s]+|[@\s]+$/g,'');
     if(name&&r.id>=(old?.shipnameId||0)){identity.shipname=name;identity.shipnameId=r.id}

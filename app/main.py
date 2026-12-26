@@ -43,8 +43,8 @@ RAW_OUT_UDP = parse_destinations(os.getenv('RAW_OUT_UDP', ''), UDP_PORT)
 AVR_IN_PORT = int(os.getenv('AVR_IN_PORT', '10115'))
 AVR_OUT_PORT = int(os.getenv('AVR_OUT_PORT', '10121'))
 AVR_OUT_UDP = parse_destinations(os.getenv('AVR_OUT_UDP', ''))
-# AIS heard by several receivers: copies from another source within this many seconds are flagged
-# duplicate_of and hidden on the map and list. 0 turns the check off.
+# AIS heard by several receivers: copies from another source within this many seconds are relayed
+# unchanged but not stored or shown. 0 turns the check off.
 AIS_DEDUP_SECONDS = float(os.getenv('AIS_DEDUP_SECONDS', '10'))
 RAW_OUT_ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('RAW_OUT_ALLOW_CIDRS', '').split(',') if v.strip()]
 
@@ -87,11 +87,19 @@ class Runtime:
             item = await self.queue.get()
             batch = [item]
             while len(batch) < 200 and not self.queue.empty(): batch.append(self.queue.get_nowait())
-            rows = [self.ais_dedup.mark(self.decoder.parse(raw, source, at)) for raw, source, at in batch]
+            rows = []
+            for raw, source, at in batch:
+                row = self.decoder.parse(raw, source, at)
+                rows.append(self.ais_dedup.mark(row, self.decoder.completed_parts))
             # Relay before the DB write so the raw output keeps flowing even if storage fails.
             if self.relay:
                 try: self.relay.publish(rows)
                 except Exception: log.exception('Raw output relay failed')
+            # A cross-receiver AIS copy is relayed above but neither stored nor shown.
+            rows = [row for row in rows if not row.get('duplicate_of')]
+            if not rows:
+                for _ in batch: self.queue.task_done()
+                continue
             try:
                 saved = await asyncio.to_thread(self.store.add, rows)
                 self.publish(saved)
