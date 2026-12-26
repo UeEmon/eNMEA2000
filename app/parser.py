@@ -153,6 +153,8 @@ class Decoder:
         self.groups = {}
         self.ttl, self.max_groups = ttl, max_groups
         self.expired = 0
+        # Sentences of the AIS message completed by the last parse() call, else None.
+        self.completed_parts = None
 
     def expire(self):
         now = time.monotonic()
@@ -163,6 +165,7 @@ class Decoder:
 
     def parse(self, text, source, received_at=None):
         self.expire()
+        self.completed_parts = None
         row = dict(received_at=received_at or utcnow(), source=source, raw=text[:8192],
                    sentence_type='UNKNOWN', status='error', checksum_valid=None, decoded={},
                    latitude=None, longitude=None, mmsi=None, icao=None, event_time=None)
@@ -251,6 +254,7 @@ class Decoder:
                 return
             parts = [group['parts'][i] for i in range(1, total + 1)]
             del self.groups[key]
+        self.completed_parts = parts
         data = clean(decode_ais(*parts).asdict())
         msg_type = data.get('msg_type')
         if msg_type not in AIS_SUPPORTED_TYPES:
@@ -262,3 +266,59 @@ class Decoder:
                   mmsi=str(mmsi) if mmsi is not None else None)
         lat, lon = data.get('lat'), data.get('lon')
         if lat is not None and lon is not None: self._position(row, lat, lon)
+
+class AisDuplicateFilter:
+    """Flag AIS sentences that another receiver already delivered.
+
+    Several SDR receivers can hear the same AIS transmission. Each receiver numbers multipart
+    sentences on its own and may label the channel differently, so the key is the six-bit payload
+    and fill bits. A later fragment alone is not unique (the tail of many Type 5 messages is the
+    same blank text), so a completed multipart message is keyed by all of its payloads, and only
+    the first fragment, which carries the type and MMSI, is checked on its own. Only a copy from a different source
+    within ``window`` seconds is flagged; the caller relays it unchanged but does not store it.
+    """
+    def __init__(self, window=10.0, max_keys=20000, clock=time.monotonic):
+        self.window, self.max_keys, self.clock = window, max_keys, clock
+        self.seen = {}
+        self.flagged = 0
+
+    @staticmethod
+    def fields(text):
+        match = SENTENCE.search(text or '')
+        if not match: return None
+        fields = match.group(0).strip().split('*')[0].split(',')
+        return fields if len(fields) == 7 else None
+
+    @classmethod
+    def key(cls, row, parts=None):
+        if row.get('sentence_type') not in ('VDM', 'VDO') or not row.get('checksum_valid'): return None
+        fields = cls.fields(row.get('raw'))
+        if not fields: return None
+        if fields[1] == '1': return ('1', fields[5], fields[6])
+        if parts and len(parts) > 1:
+            split = [cls.fields(p) for p in parts]
+            if all(split): return ('message',) + tuple(f[5] for f in split) + (split[-1][6],)
+        if fields[2] == '1': return ('first', fields[1], fields[5], fields[6])
+        return None
+
+    def mark(self, row, parts=None):
+        """Set row['duplicate_of'] to the first source when the row is a cross-receiver copy.
+
+        parts: the sentences of the multipart message this row completed (Decoder.completed_parts).
+        """
+        if self.window <= 0: return row
+        key = self.key(row, parts)
+        if key is None: return row
+        now = self.clock()
+        if len(self.seen) >= self.max_keys:
+            self.seen = {k: v for k, v in self.seen.items() if now - v[1] <= self.window}
+            if len(self.seen) >= self.max_keys: self.seen.clear()
+        first = self.seen.get(key)
+        if first and now - first[1] <= self.window:
+            if first[0] != row['source']:
+                row['duplicate_of'] = first[0]
+                self.flagged += 1
+            return row
+        self.seen[key] = (row['source'], now)
+        return row
+

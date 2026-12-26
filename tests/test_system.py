@@ -299,8 +299,10 @@ def test_emulator_tcp_end_to_end(client):
 
 
 @pytest.mark.parametrize('input_kind',['udp','tcp','file'])
-def test_all_types_ingest_publish_persist_and_export(client,input_kind):
+def test_all_types_ingest_publish_persist_and_export(client,input_kind,monkeypatch):
     c,main,port=client;login(c)
+    # Each input kind resends the same frames from a new source; this test is about ingest, not dedup.
+    monkeypatch.setattr(main.state.ais_dedup,'window',0)
     frames=[];expected={}
     for message_type,sample in AIS_TYPE_SAMPLES.items():
         parts=sample if isinstance(sample,tuple) else (sample,)
@@ -560,3 +562,51 @@ def test_adsb_avr_frames_leave_from_main_app_unchanged_crc_valid_only(client):
     assert stats['avr_out']['raw_out_sentences']>=2
     from app.relay import avr_line
     assert avr_line(f' *{ident.lower()}; ')==f'*{ident.lower()};\r\n' and avr_line('@12'+pos+';') is None
+
+def test_ais_duplicate_filter_flags_copies_from_other_receivers():
+    from app.parser import AisDuplicateFilter
+    now=[0.0];dedup=AisDuplicateFilter(window=10,clock=lambda:now[0])
+    parts_a=encode_dict({'msg_type':5,'mmsi':431999001,'shipname':'DEDUP TEST'},talker_id='AI',seq_id=1,radio_channel='A')
+    parts_b=encode_dict({'msg_type':5,'mmsi':431999001,'shipname':'DEDUP TEST'},talker_id='AI',seq_id=7,radio_channel='B')
+    da,db=Decoder(),Decoder()
+    def mark(decoder,text,source):
+        row=decoder.parse(text,source);return dedup.mark(row,decoder.completed_parts)
+    first=[mark(da,p,'tcp:10.0.0.1:5000') for p in parts_a]
+    assert first[-1]['status']=='ok' and not any('duplicate_of' in r for r in first)
+    # Another receiver numbers the fragments and labels the channel differently: still the same message.
+    copy=[mark(db,p,'tcp:10.0.0.2:6000') for p in parts_b]
+    assert copy[-1]['status']=='ok' and all(r['duplicate_of']=='tcp:10.0.0.1:5000' for r in copy)
+    # The same receiver repeating itself is not a cross-receiver duplicate.
+    assert 'duplicate_of' not in dedup.mark(Decoder().parse(parts_a[0],'tcp:10.0.0.1:5000'))
+    single=encode_dict({'msg_type':1,'mmsi':431999002,'lat':35.0,'lon':139.0},talker_id='AI')[0]
+    assert 'duplicate_of' not in dedup.mark(Decoder().parse(single,'udp:a'))
+    now[0]=5
+    assert dedup.mark(Decoder().parse(single,'udp:b'))['duplicate_of']=='udp:a'
+    now[0]=16
+    assert 'duplicate_of' not in dedup.mark(Decoder().parse(single,'udp:c'))
+    assert dedup.flagged==len(parts_b)+1
+    # Different vessels: the second fragments can be identical text, which must not count as a copy.
+    other=encode_dict({'msg_type':5,'mmsi':431999009,'shipname':'OTHER SHIP'},talker_id='AI',seq_id=2)
+    assert other[1].split(',')[5]==parts_a[1].split(',')[5]
+    dc=Decoder();assert not any('duplicate_of' in mark(dc,p,'tcp:10.0.0.3:7000') for p in other)
+    gga=dedup.mark(Decoder().parse(GGA,'udp:x'));gga2=dedup.mark(Decoder().parse(GGA,'udp:y'))
+    assert 'duplicate_of' not in gga and 'duplicate_of' not in gga2
+    assert 'duplicate_of' not in AisDuplicateFilter(window=0).mark(Decoder().parse(single,'udp:z'))
+
+def test_ais_from_two_receivers_is_stored_once(client):
+    c,main,port=client;login(c)
+    line=encode_dict({'msg_type':1,'mmsi':431999003,'lat':34.5,'lon':138.5},talker_id='AI')[0]
+    sources=[]
+    for _ in range(2):
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+            sock.connect(('127.0.0.1',main.TCP_PORT));sources.append(f'tcp:127.0.0.1:{sock.getsockname()[1]}')
+            sock.sendall((line+'\r\n').encode())
+    for _ in range(200):
+        if c.get('/api/stats').json()['ais_duplicates']>=1:break
+        time.sleep(.01)
+    assert c.get('/api/stats').json()['ais_duplicates']>=1
+    for _ in range(200):
+        events=c.get('/api/events',params={'mmsi':'431999003'}).json()
+        if events:break
+        time.sleep(.01)
+    assert len(events)==1 and events[0]['source']==sources[0] and 'duplicate_of' not in events[0]
