@@ -93,14 +93,14 @@ sdr_tx_port="$(env_port sdr-tx/.env SDR_TX_WEB_PORT 18083)"
 printf '\n全環境の起動が完了しました。接続先:\n'
 printf '  本体             http://localhost:18081  (.env の APP_TOKEN)\n'
 printf '  NMEAエミュレータ http://localhost:%s\n' "$EMULATOR_WEB_PORT"
-printf '  SDR受信部        http://localhost:%s  (sdr/.env の SDR_TOKEN)\n' "$sdr_port"
-printf '  SDR送信模擬部    http://localhost:%s  (sdr-tx/.env の SDR_TX_TOKEN)\n' "$sdr_tx_port"
+printf '  NMEA受信部       http://localhost:%s  (sdr/.env の SDR_TOKEN)\n' "$sdr_port"
+printf '  NMEA送信模擬部   http://localhost:%s  (sdr-tx/.env の SDR_TX_TOKEN)\n' "$sdr_tx_port"
 printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・EMULATOR_WEB_PORT・ADSB_WEB_PORT・ADSB_EXTERNAL_PORT、sdr/.env の SDR_WEB_PORT、sdr-tx/.env の SDR_TX_WEB_PORT で変更できます。\n'
 if [ -n "$AIS_RTL_TCP" ]; then
-  printf 'AIS: 実機RTL-SDR（rtl_tcp %s, 162 MHz）→ SDR受信部 → TCP:%s → 本体。SDR受信は開始済みです。\n' "$AIS_RTL_TCP" "$TCP_HOST_PORT"
+  printf 'AIS: 実機RTL-SDR（rtl_tcp %s, 162 MHz）→ NMEA受信部 → TCP:%s → 本体。NMEA受信部の受信は開始済みです。\n' "$AIS_RTL_TCP" "$TCP_HOST_PORT"
 else
-  printf '連接: NMEAエミュレータ → TCP:10113 → SDR送信模擬部 → RTL-TCP:1235 → SDR受信部 → TCP:%s → 本体\n' "$TCP_HOST_PORT"
-  printf 'SDR受信と変調は開始済みです。NMEAエミュレータのWeb画面でデータ送信を開始してください。\n'
+  printf '連接: NMEAエミュレータ → TCP:10113 → NMEA送信模擬部 → RTL-TCP:1235 → NMEA受信部 → TCP:%s → 本体\n' "$TCP_HOST_PORT"
+  printf 'NMEA受信部の受信と変調は開始済みです。NMEAエミュレータのWeb画面でデータ送信を開始してください。\n'
 fi
 if [ -n "$adsb_started" ] && [ -n "$ADSB_RTL_TCP" ]; then
   printf 'ADS-B: 実機RTL-SDR（rtl_tcp %s, 1090 MHz）→ ADS-B受信部 → $PADSB TCP:%s → 本体。\n' "$ADSB_RTL_TCP" "$TCP_HOST_PORT"

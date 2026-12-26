@@ -26,8 +26,8 @@ NMEA0183/AISをUDP・TCPでリアルタイム受信し、またはファイル�
 | 本体Web | Python 3.12 / FastAPI / Uvicorn、NMEA・AIS解析、PostgreSQL、REST・WebSocket | `app/main.py`、`app/parser.py`、`app/store.py` |
 | 本体GIS | CesiumJS、Natural Earth II、航跡・監視・右側詳細 | `app/static/app.js`、`app/static/track-details.js` |
 | NMEAエミュレータ | 独立Web、GIS航路操作、GPS/AIS生成、TCP/UDP外部出力 | `emulator/server.py`、`emulator/ais_suite.py` |
-| SDR送信模擬部 | NMEA AISをGMSK変調、RTL-TCP I/Q配信、CU8ファイル生成 | `sdr-tx/server.py`、`sdr-tx/modulator.py` |
-| SDR受信部 | AIS-catcherによる復調、NMEA検証・ログ・TCP/UDP配信、管理Web | `sdr/engine.py`、`sdr/core.py`、`sdr/service.py` |
+| NMEA送信模擬部 | NMEA AISをGMSK変調、RTL-TCP I/Q配信、CU8ファイル生成 | `sdr-tx/server.py`、`sdr-tx/modulator.py` |
+| NMEA受信部 | AIS-catcherによる復調、NMEA検証・ログ・TCP/UDP配信、管理Web | `sdr/engine.py`、`sdr/core.py`、`sdr/service.py` |
 | ADS-B（`adsb/`、旧eADS-B2000） | ADS-Bシミュレータ（複数機・Web 8091）、ADS-B送信模擬部（PPM I/Q 1236）、ADS-B受信部（`$PADSB`をTCP 10111へ） | `adsb/adsb/simulator.py`、`adsb/adsb/sdrtx.py`、`adsb/adsb/receiver.py` |
 | iPad | Swift受信・解析・SQLite、SwiftUI、同梱CesiumをWKWebViewで描画 | `ipad/App/`、`ipad/Sources/` |
 | AWS配備 | ECR、EC2、ALB、EBS、Secrets Manager、CloudWatch、SSM | `aws/deploy.py`、`aws/cloudformation.json`、`aws/bootstrap.sh` |
@@ -36,8 +36,8 @@ NMEA0183/AISをUDP・TCPでリアルタイム受信し、またはファイル�
 
 ```mermaid
 flowchart TD
- E["NMEAエミュレータ"] -->|TCP 10113| T["SDR送信模擬部"]
- T -->|RTL-TCP I/Q 1235| R["SDR受信部 / AIS-catcher"]
+ E["NMEAエミュレータ"] -->|TCP 10113| T["NMEA送信模擬部"]
+ T -->|RTL-TCP I/Q 1235| R["NMEA受信部 / AIS-catcher"]
  R -->|TCP 10111| A["本体Web"]
  A --> D["PostgreSQL"]
  A --> G["Cesium / WebSocket"]
@@ -53,13 +53,13 @@ flowchart TD
 
 外部への出力は本体に統一しています。本体は受信した形式のまま、NMEAをTCP 10120・UDP・`/api/export/nmea`、ADS-BのAVRフレームをTCP 10121で出します（不正な行・CRC不正のフレームは出さない。既定は端末内のみ）。詳細は [READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力) を参照してください。
 
-5つのComposeプロジェクト（本体、エミュレータ、SDR受信部、SDR送信模擬部、ADS-B）は独立しています。連接は共有Dockerネットワークではなく `host.docker.internal` とホスト公開ポートを通ります。SDR受信部内部の `ais-receiver → nmea-router` は内部UDP 10112で接続します。
+5つのComposeプロジェクト（本体、エミュレータ、NMEA受信部、NMEA送信模擬部、ADS-B）は独立しています。連接は共有Dockerネットワークではなく `host.docker.internal` とホスト公開ポートを通ります。NMEA受信部内部の `ais-receiver → nmea-router` は内部UDP 10112で接続します。
 
-**SDR送信模擬部はソフトウェアI/Qを出力し、RF送信機・アンテナへ出力しません。** GPSセンテンスはAIS変調対象ではありません。AIVDOを変調した場合も復調後は他船AIVDMになるため、自己位置の試験には直接NMEA入力を使います。
+**NMEA送信模擬部はソフトウェアI/Qを出力し、RF送信機・アンテナへ出力しません。** GPSセンテンスはAIS変調対象ではありません。AIVDOを変調した場合も復調後は他船AIVDMになるため、自己位置の試験には直接NMEA入力を使います。
 
 ### 実受信・iPadへの経路
 
-物理SDR → ホストまたは外部受信端末のRTL-TCP／SpyServer → SDR受信部 → 本体またはiPadのLAN IP、という構成です。Mac／WindowsのDocker Desktopでは通常の構成でUSBを直接受信コンテナへ渡さず、ネットワーク入力を使用します。LinuxのUSB直結は `sdr/compose.usb.yaml` を追加します。
+物理SDR → ホストまたは外部受信端末のRTL-TCP／SpyServer → NMEA受信部 → 本体またはiPadのLAN IP、という構成です。Mac／WindowsのDocker Desktopでは通常の構成でUSBを直接受信コンテナへ渡さず、ネットワーク入力を使用します。LinuxのUSB直結は `sdr/compose.usb.yaml` を追加します。
 
 ## 3. 実装済みの機能と境界
 
@@ -105,8 +105,8 @@ bash Loop-Back.sh
 |---|---|---|---|
 | 本体Web | 127.0.0.1:18081/TCP | 80 | `.env` の `APP_TOKEN` |
 | NMEAエミュレータWeb | 127.0.0.1:8090/TCP | 8090 | ログイントークンなし |
-| SDR受信管理Web | 127.0.0.1:18082/TCP（`SDR_WEB_PORT`） | 80 | `sdr/.env` の `SDR_TOKEN` |
-| SDR送信模擬Web | 127.0.0.1:18083/TCP（`SDR_TX_WEB_PORT`） | 80 | `sdr-tx/.env` の `SDR_TX_TOKEN` |
+| NMEA受信部管理Web | 127.0.0.1:18082/TCP（`SDR_WEB_PORT`） | 80 | `sdr/.env` の `SDR_TOKEN` |
+| NMEA送信模擬部管理Web | 127.0.0.1:18083/TCP（`SDR_TX_WEB_PORT`） | 80 | `sdr-tx/.env` の `SDR_TX_TOKEN` |
 | 本体NMEA入力 | 0.0.0.0:10110/UDP、10111/TCP | 同番号 | トークン認証なし、CIDR制限あり |
 | 変調用NMEA入力 | 0.0.0.0:10113/TCP・UDP | 10113 | データポート認証なし |
 | 模擬I/Q出力 | 0.0.0.0:1235/TCP | 1235 | データポート認証なし、受信接続1台 |
@@ -117,7 +117,7 @@ bash Loop-Back.sh
 
 1. Docker稼働・Composeを確認。
 2. 不足する `.env`、`sdr/.env`、`sdr-tx/.env` をDocker内Pythonで作成。既存秘密情報は上書きしない。
-3. 全Compose設定を検証後、本体 → NMEAエミュレータ → SDR受信部 → SDR送信模擬部の順で起動完了を待つ。
+3. 全Compose設定を検証後、本体 → NMEAエミュレータ → NMEA受信部 → NMEA送信模擬部の順で起動完了を待つ。
 4. 各コンテナ内から `scripts/configure-sdr-chain.py` を標準入力で実行し、管理APIを呼び出す。
 5. 本体の受信を開始。エミュレータをTCP `host.docker.internal:10113` へ設定。
 6. SDR入力をRTL-TCP `host.docker.internal:1235`、288000 samples/s、PPM 0、自動ゲインへ設定。転送先をTCP `host.docker.internal:10111` の1宛先へ設定。
@@ -130,7 +130,7 @@ bash Loop-Back.sh
 
 ### 初回受入確認
 
-NMEAエミュレータ（http://localhost:8090）でType 5を送り、本体の受信一覧と解析詳細でIMO・船名を確認します。次に位置を持つType 1等を送り、地図を確認します。Type 5単独には位置がありません。SDR受信・変調画面の接続状態、処理件数、エラー・破棄件数も確認します。
+NMEAエミュレータ（http://localhost:8090）でType 5を送り、本体の受信一覧と解析詳細でIMO・船名を確認します。次に位置を持つType 1等を送り、地図を確認します。Type 5単独には位置がありません。NMEA受信部・送信模擬部の画面の接続状態、処理件数、エラー・破棄件数も確認します。
 
 GPS・iPad自己位置を確認する場合は直接TCP/UDPで本体／iPadへ送信します。iPadにはMacのlocalhostではなく、アプリ設定に表示されたiPadのLAN IPを指定します。
 
@@ -175,7 +175,7 @@ CI成果物はシミュレータ用 `.app` で、実機へ直接導入できるI
 | 本体 `raw-data` | 取り込んだ元ファイル | tarバックアップ |
 | エミュレータ `emulator-settings` | `/data/output.json` の出力先 | ボリューム保全または設定記録 |
 | SDR `sdr-data` | 受信設定、ローテーションNMEAログ | ボリューム保全、画面ログ出力 |
-| SDR送信模擬 `tx-data` | 変調設定、生成I/Q | ボリューム保全、I/Qダウンロード |
+| NMEA送信模擬部 `tx-data` | 変調設定、生成I/Q | ボリューム保全、I/Qダウンロード |
 | `sdr/iq/` | 受信試験用I/Qファイル | ホスト側ディレクトリを別途保存 |
 | iPad SQLite | 受信・監視・自己位置等 | アプリのログ書き出し。完全DB復元手順は未整備 |
 
@@ -190,7 +190,7 @@ CI成果物はシミュレータ用 `.app` で、実機へ直接導入できるI
 | 履歴削除 | `DELETE /api/data`、確認文字列とexpected_total必須 |
 | 保存期間・自動削除 | `GET`/`PUT /api/retention`、初期値24時間・自動削除有効 |
 | エミュレータ出力・AIS送信 | `/api/output`、`/api/ais/send` |
-| SDR受信・送信管理 | `/api/config`、`/api/status`、`/api/start`、`/api/stop` |
+| NMEA受信部・送信模擬部管理 | `/api/config`、`/api/status`、`/api/start`、`/api/stop` |
 
 本体はログイン後の署名Cookieを使用します。SDR APIはそれぞれ `X-SDR-Token`／`X-SDR-TX-Token` を使います。APIの詳細は実装を参照してください。NMEAエミュレータは標準localhost公開で、ログインを実装していません。
 
@@ -243,7 +243,7 @@ docker compose exec -T app python scripts/smoke.py
 python3 sdr-tx/smoke.py --launcher
 ```
 
-`--launcher` はLoop-Back.shで経路と開始状態を設定した直後に使用します。smoke終了時はSDR受信・変調が停止するため、再利用時はシェルを再実行します。`sdr/smoke.py` は本体と同じ10110／10111を試験用に使うので、本体を停止した別環境で実行します。
+`--launcher` はLoop-Back.shで経路と開始状態を設定した直後に使用します。smoke終了時はNMEA受信部の受信と変調が停止するため、再利用時はシェルを再実行します。`sdr/smoke.py` は本体と同じ10110／10111を試験用に使うので、本体を停止した別環境で実行します。
 
 ブラウザ試験は `browser-tests/` のnpm依存とPlaywright Chromiumが必要です。実行順・セットアップはCI定義を基準にしてください。iPadは `swift test --package-path ipad` と `ipad/tools/map-smoke.cjs`、シミュレータビルドで確認します。
 
@@ -365,8 +365,8 @@ AIS-catcherはGPL-3.0で、固定ソースとライセンスを受信イメー�
 
 - [ルートREADME](../README.md)：Web版・導入・バックアップ・機能
 - [NMEAエミュレータ](../emulator/README.md)
-- [SDR受信部](../sdr/README.md)
-- [SDR送信模擬部](../sdr-tx/README.md)
+- [NMEA受信部](../sdr/README.md)
+- [NMEA送信模擬部](../sdr-tx/README.md)
 - [iPadアプリ](../ipad/README.md)
 - [AWS配備](../aws/README.md)
 - [従来の検証記録](../VERIFICATION.md)

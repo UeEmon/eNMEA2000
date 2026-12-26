@@ -1,11 +1,11 @@
-# AIS SDR送信エミュレータ（ソフトウェア試験用）
+# AIS NMEA送信模擬部（ソフトウェア試験用）
 
-既存Webエミュレータが生成したNMEA AISをGMSK変調し、SDR受信部のAIS-catcherで実際に復調する試験環境です。DockerでMac/Windows/Linux、amd64/arm64を対象とします。アンテナやSDR送信機へのRF出力機能はありません。
+既存Webエミュレータが生成したNMEA AISをGMSK変調し、NMEA受信部のAIS-catcherで実際に復調する試験環境です。DockerでMac/Windows/Linux、amd64/arm64を対象とします。アンテナやSDR送信機へのRF出力機能はありません。
 
 ```mermaid
 flowchart TD
  E[既存エミュレータ / GIS操作] -->|NMEA TCP・UDP 10113| M[AIS変調エミュレータ]
- M -->|RTL-TCP I/Q 1235| R[SDR受信部 / AIS-catcher]
+ M -->|RTL-TCP I/Q 1235| R[NMEA受信部 / AIS-catcher]
  M --> F[CU8 I/Qファイル]
  F --> R
  R -->|NMEA TCP 10111| A[本体 / PostgreSQL / Cesium]
@@ -23,7 +23,7 @@ docker compose --env-file sdr-tx/.env -f sdr-tx/compose.yaml up -d --build --wai
 
 送信管理画面は http://localhost:18083 （`sdr-tx/.env` の `SDR_TX_WEB_PORT` で変更可）。`sdr-tx/.env` の `SDR_TX_TOKEN` で接続します。コンテナ内Webは80です。8080/8888は使いません。トークンはブラウザ永続ストレージに保存しません。設定と生成済みI/QはDockerボリュームに保存します。再起動時は変調停止状態です。
 
-SDR受信部も起動:
+NMEA受信部も起動:
 
 ```sh
 python3 sdr/setup.py
@@ -43,8 +43,8 @@ docker compose -f emulator/compose.yaml up -d --build --wait
 |---|---|
 |既存エミュレータ http://localhost:8090|出力方式 TCP（UDPも可）、ホスト `host.docker.internal`、ポート `10113`|
 |送信エミュレータ http://localhost:18083|振幅0.65、雑音0、周波数ずれ0、正常FCSで保存|
-|SDR受信部 http://localhost:18082|入力RTL-TCP、ホスト `host.docker.internal`、ポート `1235`、サンプルレート `288000` Hz、PPM 0|
-|SDR受信部の配信先|TCP `host.docker.internal:10111`|
+|NMEA受信部 http://localhost:18082|入力RTL-TCP、ホスト `host.docker.internal`、ポート `1235`、サンプルレート `288000` Hz、PPM 0|
+|NMEA受信部の配信先|TCP `host.docker.internal:10111`|
 |本体 http://localhost:18081|受信開始|
 
 受信部で「受信開始」→送信管理画面で「受信部 接続中」を確認→「変調開始」→既存エミュレータから送信します。既存のGIS操作、Type 5入力、全タイプ送信・自動周回がそのまま利用できます。別PCへの接続には該当PCのLAN IPを指定します。
