@@ -57,7 +57,7 @@ bash Loop-Back.sh
 AISとADS-Bをすべて一度に起動します。ADS-Bは [adsb/](adsb/README.md) にあります（`ADSB_ENABLE=0` でADS-Bを起動しません）。
 起動完了後に、各画面の管理トークン（`APP_TOKEN`、`SDR_TOKEN`、`SDR_TX_TOKEN`）を表示します。あとから確認するときは `bash scripts/show-tokens.sh` を実行します。表示したくない場合は `SHOW_TOKENS=0 bash Loop-Back.sh` とします。
 ホストへのPython・Node.jsのインストールは不要です。初回はビルドに時間がかかります。
-本体（DBを含む）、NMEAエミュレータ、SDR受信部、SDR送信模擬部の4環境を起動し、起動完了を待ちます。
+本体（DBを含む）、NMEAエミュレータ、NMEA受信部、NMEA送信模擬部の4環境を起動し、起動完了を待ちます。
 不足する `.env`、`sdr/.env`、`sdr-tx/.env` だけを生成し、既存の秘密情報・保存データは保持します。再実行も可能です。
 
 | 環境 | 既定のWeb URL | ログイン用トークン |
@@ -65,23 +65,23 @@ AISとADS-Bをすべて一度に起動します。ADS-Bは [adsb/](adsb/README.m
 | 本体 | http://localhost:18081 | `.env` の `APP_TOKEN` |
 | NMEAエミュレータ | http://localhost:8090 | 不要 |
 | ADS-Bシミュレータ | http://localhost:8091 | 不要 |
-| SDR受信部 | http://localhost:18082 | `sdr/.env` の `SDR_TOKEN` |
-| SDR送信模擬部 | http://localhost:18083 | `sdr-tx/.env` の `SDR_TX_TOKEN` |
+| NMEA受信部 | http://localhost:18082 | `sdr/.env` の `SDR_TOKEN` |
+| NMEA送信模擬部 | http://localhost:18083 | `sdr-tx/.env` の `SDR_TX_TOKEN` |
 
 他のアプリが18082／18083を使っている場合は、`sdr/.env` の `SDR_WEB_PORT`、`sdr-tx/.env` の `SDR_TX_WEB_PORT` を空いている番号に変えて `bash Loop-Back.sh` を再実行します（例：`SDR_WEB_PORT=18092`、`SDR_TX_WEB_PORT=18093`）。起動完了時の表示も変更後の番号になります。
-本体のNMEA受信（TCP 10111）、NMEAエミュレータのWeb（8090）、ADS-BシミュレータのWeb（8091）、ADS-Bシミュレータの外部機体入力（30010）が他のアプリと重なる場合は、ルートの `.env` に `TCP_HOST_PORT`・`EMULATOR_WEB_PORT`・`ADSB_WEB_PORT`・`ADSB_EXTERNAL_PORT` を書いて再実行します（例：`TCP_HOST_PORT=10131`、`EMULATOR_WEB_PORT=18090`、`ADSB_WEB_PORT=18091`）。SDR受信部・ADS-B受信部・エミュレータの送り先も自動で合わせます。外部機器から本体へ送る場合も変更後の番号を使います。
+本体のNMEA受信（TCP 10111）、NMEAエミュレータのWeb（8090）、ADS-BシミュレータのWeb（8091）、ADS-Bシミュレータの外部機体入力（30010）が他のアプリと重なる場合は、ルートの `.env` に `TCP_HOST_PORT`・`EMULATOR_WEB_PORT`・`ADSB_WEB_PORT`・`ADSB_EXTERNAL_PORT` を書いて再実行します（例：`TCP_HOST_PORT=10131`、`EMULATOR_WEB_PORT=18090`、`ADSB_WEB_PORT=18091`）。NMEA受信部・ADS-B受信部・エミュレータの送り先も自動で合わせます。外部機器から本体へ送る場合も変更後の番号を使います。
 
-起動後、次の経路を自動設定し、本体の受信、SDR受信、変調を開始します。
+起動後、次の経路を自動設定し、本体の受信、NMEA受信部の受信、変調を開始します。
 
-`NMEAエミュレータ → TCP:10113 → SDR送信模擬部 → RTL-TCP:1235 → SDR受信部 → TCP:10111 → 本体`
+`NMEAエミュレータ → TCP:10113 → NMEA送信模擬部 → RTL-TCP:1235 → NMEA受信部 → TCP:10111 → 本体`
 
 NMEAエミュレータのWeb画面でメッセージ送信を開始すると、この経路で本体に届きます。
 起動スクリプトは試験メッセージを生成・送信しません。送信模擬部の出力はソフトウェアI/Qです。
-各連接先は `host.docker.internal` を使用します。SDR受信の入力はRTL-TCP、288000サンプル/秒、PPM補正0、自動ゲインに設定します。
+各連接先は `host.docker.internal` を使用します。NMEA受信部の入力はRTL-TCP、288000サンプル/秒、PPM補正0、自動ゲインに設定します。
 変調は振幅0.65、雑音0、周波数ずれ0、CRC破損なしに設定します。
-エミュレータの出力先、SDR受信の入力・転送先、変調設定は保存され、一括起動のたびにこの経路へ設定し直します。
+エミュレータの出力先、NMEA受信部の入力・転送先、変調設定は保存され、一括起動のたびにこの経路へ設定し直します。
 その他の受信ログ設定や保存データ、秘密情報は保持します。
-SDR受信部から本体へのTCP接続と、送信模擬部へのI/Q接続を確認できない場合、シェルは失敗として終了します。
+NMEA受信部から本体へのTCP接続と、送信模擬部へのI/Q接続を確認できない場合、シェルは失敗として終了します。
 SDRデータの公開バインドを変更した場合は、コンテナから公開ポート1235、10113へ接続できる設定にしてください。
 SDR模擬試験の接続設定は [sdr-tx/README.md](sdr-tx/README.md) を参照してください。
 LinuxのUSB直結用 `sdr/compose.usb.yaml` はこのシェルでは適用しません。通常のネットワーク入力構成で起動します。
@@ -302,11 +302,11 @@ UDP/TCP受信、ファイル解析、端末内SQLite保存、オフラインCesi
 
 ## SDRによるAIS受信
 
-[SDR受信部のDocker構築・接続手順](sdr/README.md)。Mac / Windows / Linux対応の独立環境で、管理画面は `http://localhost:18082`、コンテナ内Webは80です。
+[NMEA受信部のDocker構築・接続手順](sdr/README.md)。Mac / Windows / Linux対応の独立環境で、管理画面は `http://localhost:18082`、コンテナ内Webは80です。
 
-## SDR受信部の変調・復調試験
+## NMEA受信部の変調・復調試験
 
-[SDR送信エミュレータの構築・接続手順](sdr-tx/README.md)。既存エミュレータからのAISをGMSK変調し、I/QストリームまたはファイルでSDR受信部を試験できます。管理画面は `http://localhost:18083` です。
+[NMEA送信模擬部の構築・接続手順](sdr-tx/README.md)。既存エミュレータからのAISをGMSK変調し、I/QストリームまたはファイルでNMEA受信部を試験できます。管理画面は `http://localhost:18083` です。
 
 ## ADS-B（航空機）の受信・表示
 
@@ -334,14 +334,14 @@ rtl_tcp -a 0.0.0.0 -p 1237 -f 1090000000 -s 2000000 -d 1 &   # ADS-B
 AIS_RTL_TCP=host.docker.internal:1234 ADSB_RTL_TCP=host.docker.internal:1237 bash Loop-Back.sh
 ```
 
-- `AIS_RTL_TCP` を指定すると、SDR受信部の入力を実機のrtl_tcp（1536 kS/s）にし、AIS送信模擬部の変調は開始しません。
+- `AIS_RTL_TCP` を指定すると、NMEA受信部の入力を実機のrtl_tcp（1536 kS/s）にし、AIS送信模擬部の変調は開始しません。
 - `ADSB_RTL_TCP` を指定すると、ADS-Bは受信部だけを起動し、実機のI/Qを復調して `$PADSB` を本体へ送ります。
 - どちらか一方だけの指定もできます。ホストの1235／1236は送信模擬部が使うため、実機のrtl_tcpには別のポートを使います。`rtl_tcp -a 0.0.0.0` はLANに公開されるので、必要な範囲だけで使ってください。
 - LinuxでUSBをコンテナへ直結する場合は、[sdr/README.md](sdr/README.md) と [adsb/compose.usb.yaml](adsb/compose.usb.yaml) を参照してください。
 
 ## 受信部から複数の出力先へ送る（本体＋iPad等）
 
-AISのSDR受信部とADS-B受信部は、本体以外の宛先（iPad版など）へも同時に出力できます。iPadの宛先はLANのIPアドレスで、iPad版の受信設定（初期値UDP 10110／TCP 10111）に合わせます。
+AISのNMEA受信部とADS-B受信部は、本体以外の宛先（iPad版など）へも同時に出力できます。iPadの宛先はLANのIPアドレスで、iPad版の受信設定（初期値UDP 10110／TCP 10111）に合わせます。
 
 ```bash
 AIS_OUTPUTS="udp://192.168.1.30:10110" \
@@ -349,7 +349,7 @@ ADSB_OUTPUTS="tcp://host.docker.internal:10111,udp://192.168.1.30:10110" \
 bash Loop-Back.sh
 ```
 
-- **AIS**（`AIS_OUTPUTS`）：`tcp://ホスト:ポート` または `udp://ホスト:ポート` をカンマ区切りで指定します。受信部は最大16件まで出力できます。SDR受信部の管理画面（`http://localhost:18082`）でも追加・削除できます。`Loop-Back.sh` を再実行しても、画面で追加した宛先は残ります。本体（TCP 10111）は常に先頭に入ります。
+- **AIS**（`AIS_OUTPUTS`）：`tcp://ホスト:ポート` または `udp://ホスト:ポート` をカンマ区切りで指定します。受信部は最大16件まで出力できます。NMEA受信部の管理画面（`http://localhost:18082`）でも追加・削除できます。`Loop-Back.sh` を再実行しても、画面で追加した宛先は残ります。本体（TCP 10111）は常に先頭に入ります。
 - **ADS-B**（`ADSB_OUTPUTS`）：本体・iPad版とも `$PADSB` を受け、AISとは別の航空機として表示します（AIS Type 9には変換しません）。詳細は [ADS-Bの設計書](adsb/docs/ADSB_DESIGN.md) 7.3節を参照してください。
 - 1つの宛先が落ちても、他の宛先への送信は続きます。
 

@@ -20,8 +20,8 @@ AIS系の各構成に、ADS-B側の同じ役割の部品を置きます。
 | AIS分割再構成・MMSI単位の情報統合 | ICAO単位の航空機状態（偶奇CPRペア、呼出符号、速度） | `adsb/tracker.py` |
 | `app/store.py` のイベント行 | 同じ行形式（`sentence_type='ADSB'`、`icao`付き） | `adsb/mapping.py` `event_row` |
 | NMEAエミュレータ（AIS船舶生成） | 航空機トラフィックシミュレータ | `adsb/simulator.py` |
-| SDR送信模擬部（GMSK、9600bps） | PPM変調（2 Msps、CU8 I/Q） | `adsb/ppm.py` |
-| SDR受信部（AIS-catcher） | 受信部（AVR入力 または I/Q復調） | `adsb/receiver.py` |
+| NMEA送信模擬部（GMSK、9600bps） | PPM変調（2 Msps、CU8 I/Q） | `adsb/ppm.py` |
+| NMEA受信部（AIS-catcher） | 受信部（AVR入力 または I/Q復調） | `adsb/receiver.py` |
 | — | ローカルLLMコーディング補助 | `adsb/ollama_assist.py` |
 
 ## 3. データ経路
@@ -135,7 +135,7 @@ ADS-BはAISとは別のデータとして扱います。航空機をAIS Type 9�
 - DF17で表すため、高度は25 ft、速度は1 kt単位になります。
 - 受信部を実機のRTL-SDRへ切り替えている間は、この経路の機体は本体に届きません。
 
-**I/Qはソフトウェア試験専用です。1090 MHzでの電波発射は電波法上許されません。** eNMEA2000のSDR送信模擬部と同様、RF送信機・アンテナへは出力しません。
+**I/Qはソフトウェア試験専用です。1090 MHzでの電波発射は電波法上許されません。** eNMEA2000のNMEA送信模擬部と同様、RF送信機・アンテナへは出力しません。
 
 ## 7. 使い方
 
@@ -272,7 +272,7 @@ python -m adsb.ollama_assist "TC5-8の地上位置デコードを追加して" -
 
 ## 11. 受信部の統合検討（結論：現状維持）
 
-AIS（eNMEA2000のSDR受信部）とADS-B（本リポジトリの受信部）を1つにまとめられるか検討し、**現状の2受信部・ドングル2本構成を維持**すると決めました。
+AIS（eNMEA2000のNMEA受信部）とADS-B（本リポジトリの受信部）を1つにまとめられるか検討し、**現状の2受信部・ドングル2本構成を維持**すると決めました。
 
 | 案 | 結果 | 理由 |
 |---|---|---|

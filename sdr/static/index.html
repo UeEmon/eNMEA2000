@@ -1,5 +1,5 @@
-<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AIS SDR受信管理</title><link rel="stylesheet" href="style.css">
-<header><h1>AIS SDR受信管理</h1><p>AIS A 161.975 MHz / AIS B 162.025 MHz</p></header>
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AIS NMEA受信部</title><link rel="stylesheet" href="style.css">
+<header><h1>AIS NMEA受信部</h1><p>AIS A 161.975 MHz / AIS B 162.025 MHz</p></header>
 <main><section><form id="login"><label>管理トークン（sdr/.env の SDR_TOKEN）<input id="token" type="password" autocomplete="current-password" required></label><button>接続</button></form></section><p id="notice" role="status"></p>
 <div id="controls" hidden><section><h2>受信操作</h2><div class="buttons"><button id="start">受信開始</button><button id="stop" class="danger">受信停止</button><button id="reconnect">再接続</button></div><p>保存すると受信を停止します。設定後に「受信開始」を押してください。</p><p>受信プロセスの稼働と、船舶からのメッセージ受信は別に表示します。</p><div id="summary"></div></section>
 <form id="settings"><section><h2>入力設定</h2><div class="grid">

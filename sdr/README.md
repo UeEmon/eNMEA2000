@@ -1,4 +1,4 @@
-# SDR AIS受信部
+# AIS NMEA受信部
 
 本体と独立したDocker Compose環境です。AIS-catcher v0.70（ソースcommit `8833c64b3da0c42e9a724b9bd13eaab2fffadcca` に固定）でAIS A/Bを同時受信し、チェックサム検証済みの `!AIVDM` を複数のTCP/UDP宛先に配信します。本体のデータベースやiPadを直接変更しません。
 
