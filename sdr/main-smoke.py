@@ -3,6 +3,7 @@ import http.cookiejar
 import json
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from smoke import api, wait, ROOT
@@ -23,6 +24,9 @@ def main():
     try:
         main_api('udp/start',{})
         for protocol,port in [('tcp',10111),('udp',10110)]:
+            # The main app drops the same AIS from another source within AIS_DEDUP_SECONDS (10 s)
+            # as a duplicate, so let that window pass before resending the frames over UDP.
+            if protocol=='udp':time.sleep(11)
             config=json.loads(json.dumps(original));config['destinations']=[{'enabled':True,'protocol':protocol,'host':'host.docker.internal','port':port}]
             api('config',config);wait(lambda:api('status')['destinations'][0]['connected'])
             before=max([e['id'] for e in main_api('events?limit=100')],default=0)
