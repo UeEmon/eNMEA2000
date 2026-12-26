@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
-from .parser import Decoder, SENTENCE, utcnow
+from .parser import AisDuplicateFilter, Decoder, SENTENCE, utcnow
 from .store import Store, WatchConflict
 from .relay import RawRelay, avr_line, parse_destinations, raw_line
 
@@ -43,11 +43,15 @@ RAW_OUT_UDP = parse_destinations(os.getenv('RAW_OUT_UDP', ''), UDP_PORT)
 AVR_IN_PORT = int(os.getenv('AVR_IN_PORT', '10115'))
 AVR_OUT_PORT = int(os.getenv('AVR_OUT_PORT', '10121'))
 AVR_OUT_UDP = parse_destinations(os.getenv('AVR_OUT_UDP', ''))
+# AIS heard by several receivers: copies from another source within this many seconds are flagged
+# duplicate_of and hidden on the map and list. 0 turns the check off.
+AIS_DEDUP_SECONDS = float(os.getenv('AIS_DEDUP_SECONDS', '10'))
 RAW_OUT_ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('RAW_OUT_ALLOW_CIDRS', '').split(',') if v.strip()]
 
 class Runtime:
     def __init__(self):
         self.decoder = Decoder()
+        self.ais_dedup = AisDuplicateFilter(AIS_DEDUP_SECONDS)
         self.queue = asyncio.Queue(maxsize=int(os.getenv('QUEUE_SIZE','10000')))
         self.clients = set()
         self.jobs = {}
@@ -83,7 +87,7 @@ class Runtime:
             item = await self.queue.get()
             batch = [item]
             while len(batch) < 200 and not self.queue.empty(): batch.append(self.queue.get_nowait())
-            rows = [self.decoder.parse(raw, source, at) for raw, source, at in batch]
+            rows = [self.ais_dedup.mark(self.decoder.parse(raw, source, at)) for raw, source, at in batch]
             # Relay before the DB write so the raw output keeps flowing even if storage fails.
             if self.relay:
                 try: self.relay.publish(rows)
@@ -325,7 +329,8 @@ async def stats():
             'avr_out':{'tcp_port':state.avr_relay.port if state.avr_relay else None,
                        'input_port':AVR_IN_PORT, 'udp_destinations':[f'{h}:{p}' for h,p in AVR_OUT_UDP],
                        **(state.avr_relay.metrics if state.avr_relay else {})},
-            'ais_pending':len(state.decoder.groups), 'ais_expired':state.decoder.expired}
+            'ais_pending':len(state.decoder.groups), 'ais_expired':state.decoder.expired,
+            'ais_duplicates':state.ais_dedup.flagged}
 
 @app.post('/api/udp/{action}')
 async def udp_control(action: str):

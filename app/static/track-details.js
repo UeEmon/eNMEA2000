@@ -5,7 +5,7 @@ function hasPosition(row){return row.status==='ok'&&Number.isFinite(row.latitude
 function retainTrackRows(data){
   if(!focusedRow)return;
   const byId=new Map(trackHistory.map(row=>[row.id,row]));
-  for(const row of data)if(sameTrack(row))byId.set(row.id,row);
+  for(const row of data)if(!row.duplicate_of&&sameTrack(row))byId.set(row.id,row);
   trackHistory=[...byId.values()].sort((a,b)=>b.id-a.id).slice(0,500);
 }
 function selectTrack(row){

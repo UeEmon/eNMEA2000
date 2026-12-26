@@ -262,3 +262,44 @@ class Decoder:
                   mmsi=str(mmsi) if mmsi is not None else None)
         lat, lon = data.get('lat'), data.get('lon')
         if lat is not None and lon is not None: self._position(row, lat, lon)
+
+class AisDuplicateFilter:
+    """Flag AIS sentences that another receiver already delivered.
+
+    Several SDR receivers can hear the same AIS transmission. Each receiver numbers multipart
+    sentences on its own and may label the channel differently, so the key is the fragment
+    position plus the six-bit payload and fill bits. Only a copy from a different source
+    within ``window`` seconds is flagged; the row is still stored and relayed unchanged.
+    """
+    def __init__(self, window=10.0, max_keys=20000, clock=time.monotonic):
+        self.window, self.max_keys, self.clock = window, max_keys, clock
+        self.seen = {}
+        self.flagged = 0
+
+    @staticmethod
+    def key(row):
+        if row.get('sentence_type') not in ('VDM', 'VDO') or not row.get('checksum_valid'): return None
+        match = SENTENCE.search(row.get('raw') or '')
+        if not match: return None
+        fields = match.group(0).strip().split('*')[0].split(',')
+        if len(fields) != 7: return None
+        return fields[1], fields[2], fields[5], fields[6]
+
+    def mark(self, row):
+        """Set row['duplicate_of'] to the first source when the row is a cross-receiver copy."""
+        if self.window <= 0: return row
+        key = self.key(row)
+        if key is None: return row
+        now = self.clock()
+        if len(self.seen) >= self.max_keys:
+            self.seen = {k: v for k, v in self.seen.items() if now - v[1] <= self.window}
+            if len(self.seen) >= self.max_keys: self.seen.clear()
+        first = self.seen.get(key)
+        if first and now - first[1] <= self.window:
+            if first[0] != row['source']:
+                row['duplicate_of'] = first[0]
+                self.flagged += 1
+            return row
+        self.seen[key] = (row['source'], now)
+        return row
+

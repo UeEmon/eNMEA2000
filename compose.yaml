@@ -28,6 +28,7 @@ services:
       AVR_IN_PORT: "10115"
       AVR_OUT_PORT: "10121"
       AVR_OUT_UDP: ${AVR_OUT_UDP:-}
+      AIS_DEDUP_SECONDS: ${AIS_DEDUP_SECONDS:-10}
     volumes:
       - raw-data:/data
     depends_on:
