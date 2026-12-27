@@ -6,6 +6,16 @@ CU8 at 2 Msps on an rtl_tcp port, so the receiver - or any rtl_tcp client -
 can demodulate them. Software only: nothing is sent to RF hardware.
 
     python -m adsb.sdrtx --avr-tcp localhost:30002 --rtltcp 1236
+    # with the settings page (token in ADSB_TX_TOKEN, settings kept in /data/tx.json)
+    python -m adsb.sdrtx --avr-tcp localhost:30002 --rtltcp 1236 --web 80 --data /data
+
+Settings page API (X-ADSB-Token header, see adsb.admin):
+    GET  /api/status   modulation state, I/Q client, counts
+    GET  /api/config   {"amplitude", "noise", "offset"}
+    POST /api/config   save the signal conditions (applied at once)
+    POST /api/start    start modulation (saved, so it survives a restart)
+    POST /api/stop     stop modulation: frames are dropped, the I/Q stream carries noise only
+    POST /api/enqueue  {"avr": "*8D...;\n..."} test frames into the I/Q stream
 """
 from __future__ import annotations
 
@@ -19,23 +29,96 @@ import sys
 import threading
 import time
 import numpy as np
-from . import ppm, rtltcp
-from .receiver import _hostport, avr_tcp
+from . import admin, ppm, rtltcp
+from .receiver import _hostport, avr_lines, avr_tcp
 
 BLOCK_SECONDS = 0.01
 MAX_AGE = 2.0      # frames older than this are stale positions; drop them
 
 
+def settings(data):
+    """Validated signal conditions (the same ranges as the NMEA送信模擬部)."""
+    return {'amplitude': admin.number(data, 'amplitude', 0.01, 0.9),
+            'noise': admin.number(data, 'noise', 0.0, 0.3),
+            'offset': admin.number(data, 'offset', -3000.0, 3000.0)}
+
+
 class Transmitter:
-    def __init__(self, amplitude=0.6, noise=0.02, offset=0.0, max_queue=4096):
+    def __init__(self, amplitude=0.6, noise=0.02, offset=0.0, max_queue=4096, state=None, source=''):
         self.amplitude, self.noise, self.offset = amplitude, noise, offset
+        self.enabled, self.state, self.source = True, state, source
+        saved = admin.load(state) if state else {}
+        if saved:
+            try:
+                self.amplitude, self.noise, self.offset = settings(saved).values()
+            except ValueError as exc:
+                print(f'saved settings ignored: {exc}', file=sys.stderr)
+            self.enabled = saved.get('enabled', True) is not False
         self.frames = queue.Queue(max_queue)
         self.client = None
         self.lock = threading.Lock()
         self.counts = collections.Counter()
+        self.last_frame = None
+
+    def config(self):
+        return {'amplitude': self.amplitude, 'noise': self.noise, 'offset': self.offset}
+
+    def _save(self):
+        if self.state:
+            admin.save(self.state, dict(self.config(), enabled=self.enabled))
+
+    def set_config(self, data):
+        self.amplitude, self.noise, self.offset = settings(data).values()
+        self._save()
+        return self.config()
+
+    def set_enabled(self, enabled: bool):
+        self.enabled = enabled
+        if not enabled:
+            self.clear()
+        self._save()
+
+    def clear(self):
+        while True:
+            try:
+                self.frames.get_nowait()
+            except queue.Empty:
+                return
+            self.counts['dropped'] += 1
+
+    def status(self):
+        return {'enabled': self.enabled, 'client': self.client, 'source': self.source,
+                'sample_rate': ppm.RATE, 'center_frequency': rtltcp.FREQUENCY, 'queue': self.frames.qsize(),
+                'counts': dict(self.counts), 'last_frame': self.last_frame, 'config': self.config()}
+
+    def api(self, method, path, body):
+        if method == 'GET' and path == '/api/status':
+            return 200, self.status()
+        if path == '/api/config':
+            if method == 'POST':
+                self.set_config(body if isinstance(body, dict) else {})
+            return 200, self.config()
+        if method == 'POST' and path in ('/api/start', '/api/stop'):
+            self.set_enabled(path == '/api/start')
+            return 200, self.status()
+        if method == 'POST' and path == '/api/enqueue':
+            text = body.get('avr') if isinstance(body, dict) else None
+            if not isinstance(text, str):
+                raise ValueError('AVR形式（*HEX;）のテキストを指定してください')
+            frames = [frame for frame, _ in avr_lines(text.splitlines())]
+            if not frames:
+                raise ValueError('*HEX; 形式のフレームがありません')
+            for frame in frames:
+                self.ingest(frame)
+            return 200, dict(self.status(), accepted=len(frames))
+        return 404, {'error': 'not found'}
 
     def ingest(self, frame: str):
         self.counts['frames'] += 1
+        self.last_frame = time.time()
+        if not self.enabled:
+            self.counts['dropped'] += 1     # modulation stopped from the settings page
+            return
         if self.client is None:
             self.counts['dropped'] += 1     # nobody listening: like a radio with no receiver
             return
@@ -133,9 +216,17 @@ def main(argv=None):
     p.add_argument('--amplitude', type=float, default=0.6)
     p.add_argument('--noise', type=float, default=0.02)
     p.add_argument('--offset', type=float, default=0.0, help='carrier offset Hz')
+    p.add_argument('--web', type=int, help='settings page port (admin token in ADSB_TX_TOKEN)')
+    p.add_argument('--data', default='/data', help='directory for the saved settings (tx.json)')
     args = p.parse_args(argv)
-    tx = Transmitter(args.amplitude, args.noise, args.offset)
+    token = admin.token_from_env('ADSB_TX_TOKEN') if args.web else ''
+    tx = Transmitter(args.amplitude, args.noise, args.offset,
+                     state=f'{args.data}/tx.json' if args.web else None,
+                     source=f'{args.avr_tcp[0]}:{args.avr_tcp[1]}')
     serve(tx, args.rtltcp)
+    if args.web:
+        admin.serve(tx.api, 'tx', token, args.web)
+        print(f'settings page on {args.web}', file=sys.stderr)
     last = time.monotonic()
     for frame in avr_tcp(args.avr_tcp):
         tx.ingest(frame)

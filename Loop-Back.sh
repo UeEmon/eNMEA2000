@@ -32,12 +32,13 @@ docker info >/dev/null
 docker compose version >/dev/null
 
 phase='設定ファイルの作成'
-if [ ! -f .env ] || [ ! -f ais/.env ]; then
+if [ ! -f .env ] || [ ! -f ais/.env ] || ! grep -qs '^ADSB_RECEIVER_TOKEN=' adsb/.env \
+  || ! grep -qs '^ADSB_TX_TOKEN=' adsb/.env; then
   # Match the host user so mode-0600 secrets remain readable on Linux.
   docker run --rm --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=$ROOT,target=/work" -w /work \
     python:3.12-slim python -c \
-    'import runpy; [runpy.run_path(p, run_name="__main__") for p in ("scripts/setup.py", "ais/setup.py")]'
+    'import runpy; [runpy.run_path(p, run_name="__main__") for p in ("scripts/setup.py", "ais/setup.py", "adsb/setup.py")]'
 fi
 
 # Ports: the shell environment wins over the project's .env, as in docker compose.
@@ -110,7 +111,7 @@ printf '  本体             http://localhost:18081  (.env の APP_TOKEN)\n'
 printf '  NMEAシミュレータ http://localhost:%s\n' "$AIS_SIM_WEB_PORT"
 printf '  NMEA送信模擬部   http://localhost:%s  (ais/.env の AIS_TX_TOKEN)\n' "$ais_tx_port"
 printf '  NMEA受信部       http://localhost:%s  (ais/.env の AIS_RECEIVER_TOKEN)\n' "$ais_rx_port"
-printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・AIS_SIM_WEB_PORT・ADSB_SIM_WEB_PORT・ADSB_EXTERNAL_PORT、ais/.env の AIS_RECEIVER_WEB_PORT・AIS_TX_WEB_PORT で変更できます。\n'
+printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・AIS_SIM_WEB_PORT・ADSB_SIM_WEB_PORT・ADSB_EXTERNAL_PORT、ais/.env の AIS_RECEIVER_WEB_PORT・AIS_TX_WEB_PORT、adsb/.env の ADSB_RECEIVER_WEB_PORT・ADSB_TX_WEB_PORT で変更できます。\n'
 if [ -n "$AIS_RTL_TCP" ]; then
   printf 'AIS: 実機RTL-SDR（rtl_tcp %s, 162 MHz）→ NMEA受信部 → TCP:%s → 本体。NMEA受信部の受信は開始済みです。\n' "$AIS_RTL_TCP" "$TCP_HOST_PORT"
 else
@@ -119,9 +120,12 @@ else
 fi
 if [ -n "$adsb_started" ] && [ -n "$ADSB_RTL_TCP" ]; then
   printf 'ADS-B: 実機RTL-SDR（rtl_tcp %s, 1090 MHz）→ ADS-B受信部 → $PADSB TCP:%s → 本体。\n' "$ADSB_RTL_TCP" "$TCP_HOST_PORT"
+  printf '  ADS-B受信部       http://localhost:%s  (adsb/.env の ADSB_RECEIVER_TOKEN)\n' "$(env_port adsb/.env ADSB_RECEIVER_WEB_PORT 18084)"
 elif [ -n "$adsb_started" ]; then
   printf 'ADS-B: ADS-Bシミュレータ → AVR:30002 → ADS-B送信模擬部 → RTL-TCP:1236 → ADS-B受信部 → $PADSB TCP:%s → 本体。航空機は地図に表示されます。\n' "$TCP_HOST_PORT"
   printf '  ADS-Bシミュレータ http://localhost:%s  (複数機の諸元を一括設定)\n' "$ADSB_SIM_WEB_PORT"
+  printf '  ADS-B送信模擬部   http://localhost:%s  (adsb/.env の ADSB_TX_TOKEN)\n' "$(env_port adsb/.env ADSB_TX_WEB_PORT 18085)"
+  printf '  ADS-B受信部       http://localhost:%s  (adsb/.env の ADSB_RECEIVER_TOKEN)\n' "$(env_port adsb/.env ADSB_RECEIVER_WEB_PORT 18084)"
   printf '  他のプログラム（KAI-ORCASなど）の機体は $PADSB で TCP:%s へ\n' "$ADSB_EXTERNAL_PORT"
 else
   printf 'ADS-B環境は起動していません（ADSB_ENABLE=0）。\n'

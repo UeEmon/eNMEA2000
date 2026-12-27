@@ -15,6 +15,16 @@
     # to tar1090/readsb/VRS, so every external output leaves from the main app
     python -m adsb.receiver --rtltcp localhost:1236 --forward localhost:10111 --avr-forward localhost:10115
 
+    # with the settings page (token in ADSB_RECEIVER_TOKEN, extra outputs kept in /data/receiver.json)
+    python -m adsb.receiver --rtltcp tx:1236 --output tcp://host.docker.internal:10111 --web 80 --data /data
+
+Settings page API (X-ADSB-Token header, see adsb.admin):
+    GET  /api/status   receiving state, counts, outputs with their counters, aircraft being tracked
+    GET  /api/config   {"outputs": [{"enabled", "protocol", "host", "port"}, ...]} extra $PADSB outputs
+    POST /api/config   replace the extra outputs (the --output ones, e.g. the main app, always stay)
+    POST /api/start    start / stop handling received frames (saved, so it survives a restart)
+    POST /api/stop
+
 AVR forwarding passes only 112-bit frames whose CRC is correct; an AVR input line is sent exactly as
 received (including an @timestamp prefix), and a frame demodulated from I/Q is sent as *HEX;.
 """
@@ -22,10 +32,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import ipaddress
 import socket
 import sys
+import threading
 import time
-from . import mapping, modes, ppm, rtltcp
+from . import admin, mapping, modes, ppm, rtltcp
 from .tracker import Tracker
 
 
@@ -62,6 +74,7 @@ class Output:
         self.protocol, self.address, self.retry = protocol, address, retry
         self.sock, self.next_try = None, 0.0
         self.stats = {'sent': 0, 'failures': 0}
+        self.error = ''
 
     def __repr__(self):
         return f'{self.protocol}://{self.address[0]}:{self.address[1]}'
@@ -84,6 +97,7 @@ class Output:
         except OSError as exc:
             print(f'output {self} failed: {exc}', file=sys.stderr)
             self.stats['failures'] += 1
+            self.error = str(exc)
             self.close()
             self.next_try = now + self.retry
 
@@ -91,6 +105,37 @@ class Output:
         if self.sock:
             self.sock.close()
         self.sock = None
+
+    def status(self):
+        return dict(self.stats, protocol=self.protocol, host=self.address[0], port=self.address[1],
+                    connected=self.sock is not None if self.protocol == 'tcp' else None, error=self.error)
+
+
+MAX_EXTRA_OUTPUTS = 16
+
+
+def destinations(value):
+    """Validated extra outputs from the settings page: [{enabled, protocol, host, port}, ...]."""
+    if not isinstance(value, list) or len(value) > MAX_EXTRA_OUTPUTS:
+        raise ValueError(f'配信先は最大{MAX_EXTRA_OUTPUTS}件のリストで指定してください')
+    result = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError('配信先の形式が不正です')
+        protocol = str(item.get('protocol', 'tcp')).lower()
+        host = str(item.get('host', '')).strip()
+        if protocol not in ('tcp', 'udp'):
+            raise ValueError('方式は TCP または UDP です')
+        if not host or len(host) > 253 or not all(c.isalnum() or c in '.-_:' for c in host):
+            raise ValueError(f'宛先ホストが不正です: {host!r}')
+        if ':' in host:
+            ipaddress.ip_address(host)       # only an IPv6 address may contain ':'
+        port = item.get('port')
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+            raise ValueError(f'ポートが不正です: {port!r}')
+        result.append({'enabled': item.get('enabled', True) is not False, 'protocol': protocol,
+                       'host': host, 'port': port})
+    return result
 
 
 def parse_outputs(value):
@@ -106,13 +151,74 @@ def parse_outputs(value):
 
 class Receiver:
     def __init__(self, source='adsb', forward=None, ref=None, bridge_interval=1.0, outputs=(),
-                 avr_outputs=()):
+                 avr_outputs=(), state=None, input_name=''):
         self.tracker, self.source = Tracker(ref=ref), source
-        self.outputs = list(outputs) + ([Output('tcp', forward)] if forward else [])
+        self.fixed = list(outputs) + ([Output('tcp', forward)] if forward else [])
         self.avr_outputs = list(avr_outputs)
         self.sent = {}
         self.bridge_interval = bridge_interval
-        self.stats = {'frames': 0, 'decoded': 0, 'errors': 0, 'avr_sent': 0, 'avr_rejected': 0}
+        self.stats = {'frames': 0, 'decoded': 0, 'errors': 0, 'avr_sent': 0, 'avr_rejected': 0, 'ignored': 0}
+        self.lock = threading.RLock()
+        self.state, self.input_name, self.last_frame = state, input_name, None
+        self.enabled, self.extra_config, self.extra = True, [], []
+        saved = admin.load(state) if state else {}
+        if saved:
+            self.enabled = saved.get('enabled', True) is not False
+            try:
+                self._set_extra(destinations(saved.get('outputs', [])))
+            except ValueError as exc:
+                print(f'saved outputs ignored: {exc}', file=sys.stderr)
+        self.outputs = self.fixed + self.extra
+
+    def _set_extra(self, config):
+        old = self.extra
+        self.extra_config = config
+        self.extra = [Output(d['protocol'], (d['host'], d['port'])) for d in config if d['enabled']]
+        self.outputs = self.fixed + self.extra
+        for out in old:
+            out.close()
+
+    def _save(self):
+        if self.state:
+            admin.save(self.state, {'enabled': self.enabled, 'outputs': self.extra_config})
+
+    def set_outputs(self, value):
+        config = destinations(value)
+        with self.lock:
+            self._set_extra(config)
+            self._save()
+        return self.config()
+
+    def set_enabled(self, enabled: bool):
+        with self.lock:
+            self.enabled = enabled
+            self._save()
+
+    def config(self):
+        return {'outputs': self.extra_config,
+                'fixed': [{'protocol': o.protocol, 'host': o.address[0], 'port': o.address[1]} for o in self.fixed]}
+
+    def status(self):
+        with self.lock:
+            self.tracker.expire()
+            aircraft = sorted(({k: v for k, v in ac.items() if k not in ('even', 'odd', 'seen')}
+                               for ac in self.tracker.aircraft.values()), key=lambda a: a['icao'])
+            return {'enabled': self.enabled, 'input': self.input_name, 'last_frame': self.last_frame,
+                    'stats': dict(self.stats), 'aircraft': aircraft,
+                    'outputs': [dict(o.status(), fixed=o in self.fixed) for o in self.outputs],
+                    'avr_outputs': [o.status() for o in self.avr_outputs]}
+
+    def api(self, method, path, body):
+        if method == 'GET' and path == '/api/status':
+            return 200, self.status()
+        if path == '/api/config':
+            if method == 'POST':
+                self.set_outputs(body.get('outputs') if isinstance(body, dict) else None)
+            return 200, self.config()
+        if method == 'POST' and path in ('/api/start', '/api/stop'):
+            self.set_enabled(path == '/api/start')
+            return 200, self.status()
+        return 404, {'error': 'not found'}
 
     def forward_avr(self, frame: str, line: str | None = None):
         """Hand a CRC-valid frame to eNMEA2000 unchanged: the AVR line as received, else *HEX;."""
@@ -127,6 +233,14 @@ class Receiver:
         self.stats['avr_sent'] += 1
 
     def handle(self, frame: str, line: str | None = None):
+        with self.lock:
+            if not self.enabled:
+                self.stats['ignored'] += 1      # receiving stopped from the settings page
+                return None
+            self.last_frame = time.time()
+            return self._handle(frame, line)
+
+    def _handle(self, frame: str, line: str | None = None):
         self.stats['frames'] += 1
         self.forward_avr(frame, line)
         if len(frame) != 28:
@@ -197,6 +311,8 @@ def main(argv=None):
                         'the main app re-emits them on its AVR output port')
     p.add_argument('--ref', type=lambda v: tuple(map(float, v.split(','))), help='receiver lat,lon')
     p.add_argument('--quiet', action='store_true', help='no JSON rows on stdout')
+    p.add_argument('--web', type=int, help='settings page port (admin token in ADSB_RECEIVER_TOKEN)')
+    p.add_argument('--data', default='/data', help='directory for the saved settings (receiver.json)')
     args = p.parse_args(argv)
     try:
         outputs = [o for value in args.output for o in parse_outputs(value)]
@@ -206,7 +322,17 @@ def main(argv=None):
         avr_outputs = [o for value in args.avr_forward for o in parse_outputs(value)]
     except ValueError as exc:
         p.error(f'--avr-forward: {exc}')
-    rx = Receiver(forward=args.forward, ref=args.ref, outputs=outputs, avr_outputs=avr_outputs)
+    token = admin.token_from_env('ADSB_RECEIVER_TOKEN') if args.web else ''
+    for name in ('avr_tcp', 'avr_file', 'iq', 'rtltcp', 'rtlsdr'):
+        value = getattr(args, name)
+        if value is not None:
+            kind = name.replace('_', '-')
+            input_name = f'{kind} {value[0]}:{value[1]}' if isinstance(value, tuple) else f'{kind} {value}'
+    rx = Receiver(forward=args.forward, ref=args.ref, outputs=outputs, avr_outputs=avr_outputs,
+                  state=f'{args.data}/receiver.json' if args.web else None, input_name=input_name)
+    if args.web:
+        admin.serve(rx.api, 'receiver', token, args.web)
+        print(f'settings page on {args.web}', file=sys.stderr)
     for out in rx.outputs:
         print(f'output {out}', file=sys.stderr)
     for out in rx.avr_outputs:
