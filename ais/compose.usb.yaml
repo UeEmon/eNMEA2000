@@ -1,0 +1,11 @@
+# Linux Docker Engine only: USB RTL-SDR directly in the receiver container.
+#   docker compose -f ais/compose.yaml -f ais/compose.usb.yaml up -d --build --wait receiver-web
+# Root is limited to the receiver for USB access. Docker Desktop (Mac/Windows)
+# cannot pass USB through; run rtl_tcp on the host instead.
+services:
+  receiver:
+    user: '0:0'
+    device_cgroup_rules:
+      - 'c 189:* rmw'
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb

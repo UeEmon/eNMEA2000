@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-sys.path.insert(0, str(Path(__file__).parents[1] / 'emulator'))
+sys.path.insert(0, str(Path(__file__).parents[1] / 'ais' / 'simulator'))
 import server
 
 

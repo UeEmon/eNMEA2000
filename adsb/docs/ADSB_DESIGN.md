@@ -19,7 +19,7 @@ AIS系の各構成に、ADS-B側の同じ役割の部品を置きます。
 | eNMEA2000 `app/parser.py` NMEA/AISデコーダ | Mode S/1090ESデコーダ（CRC-24、DF17/18、CPR） | `adsb/modes.py` |
 | AIS分割再構成・MMSI単位の情報統合 | ICAO単位の航空機状態（偶奇CPRペア、呼出符号、速度） | `adsb/tracker.py` |
 | `app/store.py` のイベント行 | 同じ行形式（`sentence_type='ADSB'`、`icao`付き） | `adsb/mapping.py` `event_row` |
-| NMEAエミュレータ（AIS船舶生成） | 航空機トラフィックシミュレータ | `adsb/simulator.py` |
+| NMEAシミュレータ（AIS船舶生成） | 航空機トラフィックシミュレータ | `adsb/simulator.py` |
 | NMEA送信模擬部（GMSK、9600bps） | PPM変調（2 Msps、CU8 I/Q） | `adsb/ppm.py` |
 | NMEA受信部（AIS-catcher） | 受信部（AVR入力 または I/Q復調） | `adsb/receiver.py` |
 | — | ローカルLLMコーディング補助 | `adsb/ollama_assist.py` |
@@ -29,7 +29,7 @@ AIS系の各構成に、ADS-B側の同じ役割の部品を置きます。
 ```mermaid
 flowchart TD
  K["他のプログラム<br/>KAI-ORCAS など"] -->|$PADSB TCP 30010| S
- S["ADS-Bシミュレータ<br/>adsb.simulator"] -->|AVR TCP 30002| T["SDR送信模擬部<br/>adsb.sdrtx"]
+ S["ADS-Bシミュレータ<br/>adsb.simulator"] -->|AVR TCP 30002| T["ADS-B送信模擬部<br/>adsb.sdrtx"]
  T -->|rtl_tcp CU8 I/Q 2Msps<br/>TCP 1236（既定）| R["ADS-B受信部<br/>adsb.receiver"]
  U["実機RTL-SDR<br/>rtl_tcp :1234 / USB直結"] -->|CU8 I/Q 2Msps| R
  D["dump1090 / readsb"] -->|AVR TCP 30002| R
@@ -41,7 +41,7 @@ flowchart TD
  A --> G["Cesium GIS / PostgreSQL"]
 ```
 
-- 既定の経路は eNMEA2000 のAIS系と同じ形です：シミュレータ → **SDR送信模擬部**（I/Qを rtl_tcp で配信）→ 受信部（復調）→ `$PADSB` → **eNMEA2000本体（TCP 10111）**。受信部の出力は常に本体へ入ります。
+- 既定の経路は eNMEA2000 のAIS系と同じ形です：シミュレータ → **ADS-B送信模擬部**（I/Qを rtl_tcp で配信）→ 受信部（復調）→ `$PADSB` → **eNMEA2000本体（TCP 10111）**。受信部の出力は常に本体へ入ります。
 - 受信部は rtl_tcp 互換であれば送信模擬部と実機の `rtl_tcp` を区別しません。入力元を切り替えるだけで実機RTL-SDRへ移れます（7.2節）。
 - `adsb/ppm.py` の復調器はベクトル化した最小実装で、2 Mspsを実時間の数十分の一で処理します。弱い電波の感度は dump1090／readsb が上なので、それらのAVR出力（TCP 30002）も受けられます。
 
@@ -110,7 +110,7 @@ ADS-BはAISとは別のデータとして扱います。航空機をAIS Type 9�
 - 0.5秒ごとに位置（偶奇交互）と速度、5秒ごとに識別を送ります（実機の送信間隔に近い値）。
 - 出力：AVRテキスト（標準出力、またはdump1090互換のTCPサーバ）、またはCU8 I/Qファイル（雑音・周波数ずれ指定可）。
 
-### 6.1 SDR送信模擬部（`adsb.sdrtx`）
+### 6.1 ADS-B送信模擬部（`adsb.sdrtx`）
 
 - シミュレータのAVR出力（TCP 30002）を受け、各フレームをPPM変調して、10 msごとのCU8 I/Qブロックへ無作為な位置で重ねます。雑音・振幅・周波数ずれを指定できます。
 - I/Qは **rtl_tcp互換サーバ（TCP 1236）** で実時間に合わせて配信します（`RTL0`ヘッダ、周波数・サンプルレート・利得コマンドを受付）。受信部・dump1090 `--net-rtltcp` などの rtl_tcp クライアントがそのまま接続できます。
@@ -119,7 +119,7 @@ ADS-BはAISとは別のデータとして扱います。航空機をAIS Type 9�
 
 ### 6.2 シミュレータWeb画面（`adsb.simweb`）
 
-- `python -m adsb.simulator --web 8091 --state fleet.json`、Composeでは http://localhost:8091 です。eNMEA2000のNMEAエミュレータと同じくログインはなく、localhostにだけ公開します。
+- `python -m adsb.simulator --web 8091 --state fleet.json`、Composeでは http://localhost:8091 です。eNMEA2000のNMEAシミュレータと同じくログインはなく、localhostにだけ公開します。
 - 複数機の諸元（ICAO、呼出符号、緯度、経度、気圧高度ft、対地速度kt、針路°、昇降率ft/min、カテゴリ）を表またはCSV貼り付けで一括設定します。適用すると機体群を丸ごと置き換え、1件でも不正値があれば何も変えません。
 - 位置は時刻の経過に合わせて推測位置で更新し、画面にも現在の推測位置を表示します。
 - 設定は `--state` のJSON（Composeでは `sim-data` ボリュームの `/data/fleet.json`）に保存し、再起動後も同じ機体群から再開します。
@@ -154,7 +154,7 @@ python -m adsb.receiver --avr-tcp localhost:30002 --forward localhost:10111 --qu
 python -m adsb.simulator --count 8 --seconds 30 --iq traffic.cu8 --noise 0.03
 python -m adsb.receiver --iq traffic.cu8
 
-# 4) SDR送信模擬部（rtl_tcp 1236）経由で受信
+# 4) ADS-B送信模擬部（rtl_tcp 1236）経由で受信
 python -m adsb.sdrtx --avr-tcp localhost:30002 --rtltcp 1236 &
 python -m adsb.receiver --rtltcp localhost:1236 --forward localhost:10111
 
@@ -169,18 +169,20 @@ python -m adsb.receiver --avr-tcp <readsbのIP>:30002 --ref 35.55,139.78 --forwa
 ```bash
 # 先にeNMEA2000本体を起動（TCP 10111）。その後:
 docker compose up -d --build --wait
-# 既定：simulator → sdr-tx（rtl_tcp 1236）→ receiver → 本体 TCP 10111
+# 既定：simulator → tx（rtl_tcp 1236）→ receiver → 本体 TCP 10111
 ```
+
+Composeプロジェクト名は `enmea-adsb`、サービスは `simulator`（ADS-Bシミュレータ）・`tx`（ADS-B送信模擬部）・`receiver`（ADS-B受信部）で、AIS系統の `ais/compose.yaml`（`enmea-ais`）と同じ名前にそろえています。旧プロジェクト名 `eadsb2000` で保存した機体の諸元（ボリューム `eadsb2000_sim-data`）はそのまま使います。
 
 | 変数 | 既定値 | 内容 |
 |---|---|---|
 | `ADSB_COUNT` / `ADSB_LAT` / `ADSB_LON` / `ADSB_RADIUS_NM` | 20 / 35.5494 / 139.7798 / 60 | シミュレータの機数・中心・半径 |
 | `ADSB_BIND` | 127.0.0.1 | シミュレータのAVR出力（30002）とWeb画面の公開先 |
 | `ADSB_EXTERNAL_PORT` | 30010 | 他のプログラムの機体（`$PADSB`）を受けるホスト側ポート（6.3節） |
-| `ADSB_WEB_PORT` | 8091 | シミュレータWeb画面のホスト側ポート（6.2節） |
-| `ADSB_TX_AMPLITUDE` / `ADSB_TX_NOISE` | 0.6 / 0.02 | SDR送信模擬部の振幅・雑音 |
+| `ADSB_SIM_WEB_PORT` | 8091 | シミュレータWeb画面のホスト側ポート（6.2節）。旧名 `ADSB_WEB_PORT` も有効 |
+| `ADSB_TX_AMPLITUDE` / `ADSB_TX_NOISE` | 0.6 / 0.02 | ADS-B送信模擬部の振幅・雑音 |
 | `ADSB_INPUT` | `--rtltcp` | 受信部の入力種別（`--rtltcp` または `--avr-tcp`） |
-| `ADSB_SOURCE` | sdr-tx:1236 | 受信部の入力元 `host:port` |
+| `ADSB_SOURCE` | tx:1236 | 受信部の入力元 `host:port` |
 | `ADSB_USB_DEVICE` | 0 | USB直結時のRTL-SDR番号（`compose.usb.yaml`） |
 | `ADSB_OUTPUTS` | tcp://host.docker.internal:10111 | 出力先（複数可、7.3節） |
 | `ENMEA_TARGET` | host.docker.internal:10111 | `ADSB_OUTPUTS` 未指定時の本体TCP（旧設定との互換用） |
@@ -254,7 +256,7 @@ python -m adsb.ollama_assist "TC5-8の地上位置デコードを追加して" -
 |---|---|
 | 1（完了） | デコーダ／エンコーダ、航空機状態、写像、シミュレータ、PPM変復調、受信CLI、Type 9ブリッジ（段階3cで廃止）、Ollama補助、テスト |
 | 2（完了） | `$PADSB`、Docker Compose化、eNMEA2000の `Loop-Back.sh` への組込み、eNMEA2000のDBへ `icao` 列と `?icao=` 絞り込み、本体GISの航空機シンボル・高度表示・航跡詳細 |
-| 3a（本PR） | SDR送信模擬部（rtl_tcp 1236）、受信部の rtl_tcp／USB RTL-SDR 入力と逐次復調、Composeの既定経路を I/Q 経由に、`compose.usb.yaml` |
+| 3a（本PR） | ADS-B送信模擬部（rtl_tcp 1236）、受信部の rtl_tcp／USB RTL-SDR 入力と逐次復調、Composeの既定経路を I/Q 経由に、`compose.usb.yaml` |
 | 3c（本PR） | ADS-BをAISから分離（Type 9ブリッジを廃止し、iPadへも `$PADSB`） |
 | 3b（一部） | シミュレータWeb画面（複数機の諸元の一括設定、推測位置の更新）。緊急スクォーク、TC5–8地上位置、TC28/29/31、DF4/5/20/21は未着手 |
 | 4 | 実機検証（RTL-SDR + readsb、受信局位置、MLATなし）、AWS配備 |
@@ -266,7 +268,7 @@ python -m adsb.ollama_assist "TC5-8の地上位置デコードを追加して" -
 - 複数出力：出力先指定の解釈と不正値の拒否、TCPとUDPへの`$PADSB`同時送信、接続できない宛先があっても他の宛先へ届くこと。
 - `tests/test_simweb.py`：Web APIでの一括置換と保存・再読込、推測航法（1分後の位置・高度）、範囲外でも直進すること、不正値・重複・JSON以外の拒否、乱数生成、設定値がフレームに載ること。
 - `tests/test_sdr.py`：逐次復調が一括復調と一致すること（区切り位置3通り）、送信模擬部→rtl_tcp→受信の全フレーム到達、未接続時の破棄、rtl_tcp以外のサーバの拒否。
-- Docker Compose（シミュレータ→SDR送信模擬部→受信部→ホストのTCP 10111）で `$PADSB` が届くこと（GitHub Actionsの `docker` ジョブ）。
+- Docker Compose（シミュレータ→ADS-B送信模擬部→受信部→ホストのTCP 10111）で `$PADSB` が届くこと（GitHub Actionsの `docker` ジョブ）。
 - eNMEA2000本体と連接し、地図に航空機と「呼出符号 FL高度」、航跡詳細が表示されること（eNMEA2000側のブラウザ試験）。
 - 実機RTL-SDR（rtl_tcp／USB）、dump1090/readsbとの接続、Docker Desktop（Mac）、端末上のOllama CLI実行は**未確認**です。
 

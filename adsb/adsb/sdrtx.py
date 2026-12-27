@@ -1,6 +1,6 @@
 """ADS-B SDR transmit emulator: AVR frames -> paced 1090 MHz PPM I/Q over rtl_tcp.
 
-Counterpart of eNMEA2000's sdr-tx (AIS GMSK). Reads DF17 frames from an AVR
+Counterpart of eNMEA2000's ais/tx (AIS GMSK). Reads DF17 frames from an AVR
 feed (adsb.simulator --tcp 30002, or dump1090 raw output) and serves them as
 CU8 at 2 Msps on an rtl_tcp port, so the receiver - or any rtl_tcp client -
 can demodulate them. Software only: nothing is sent to RF hardware.

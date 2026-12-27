@@ -24,7 +24,7 @@ python -m adsb.receiver --avr-tcp localhost:30002 --forward localhost:10111 --qu
 
 シミュレータのWeb画面（`--web 8091`、Dockerでは http://localhost:8091 ）で、複数機の諸元を表やCSVで一括設定できます。位置は時間の経過に合わせて推測位置で更新します（設計書6.2節）。
 
-Dockerの場合は、eNMEA2000本体を起動してから、このディレクトリで `docker compose up -d --build --wait` を実行します。シミュレータ → SDR送信模擬部（rtl_tcp 1236）→ 受信部 → 本体（TCP 10111）の順につながります。リポジトリ直下の `bash Loop-Back.sh` は、ADS-Bもまとめて起動します。設定は設計書の7.1節を参照してください。
+Dockerの場合は、eNMEA2000本体を起動してから、このディレクトリで `docker compose up -d --build --wait` を実行します。シミュレータ → ADS-B送信模擬部（rtl_tcp 1236）→ 受信部 → 本体（TCP 10111）の順につながります。リポジトリ直下の `bash Loop-Back.sh` は、ADS-Bもまとめて起動します。設定は設計書の7.1節を参照してください。
 
 実機RTL-SDRは、Macなら端末で `rtl_tcp -a 0.0.0.0 -p 1234 -s 2000000 -f 1090000000` を動かし、`ADSB_SOURCE=host.docker.internal:1234 docker compose up -d --build --no-deps receiver` で切り替えます。Linuxは `compose.usb.yaml` でUSBを直結できます（設計書7.2節）。AISと同時に受けるにはドングルが2本必要です。
 
@@ -46,7 +46,7 @@ Dockerの場合は、eNMEA2000本体を起動してから、このディレク�
 | `adsb/simweb.py`、`adsb/static/sim.html` | シミュレータWeb画面・API（8091） |
 | `adsb/external.py` | 他のプログラムの機体を `$PADSB` で受ける口（TCP 30010、設計書6.3節） |
 | `adsb/ppm.py` | 1090 MHz PPM 変調・最小復調（2 Msps） |
-| `adsb/sdrtx.py` | SDR送信模擬部（AVR → PPM I/Q → rtl_tcp 1236） |
+| `adsb/sdrtx.py` | ADS-B送信模擬部（AVR → PPM I/Q → rtl_tcp 1236） |
 | `adsb/rtltcp.py` | rtl_tcpクライアント、USB RTL-SDR（`rtl_sdr`）入力 |
 | `adsb/receiver.py` | AVR/I/Q/rtl_tcp/RTL-SDR入力 → JSON行・eNMEA2000本体へ転送 |
 | `adsb/ollama_assist.py` | ローカルOllamaによるコーディング補助 |
