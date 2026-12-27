@@ -37,7 +37,14 @@ def send_type5():
     if last_stored[0] is not None:time.sleep(max(0,DEDUP_SECONDS-(time.monotonic()-last_stored[0])))
     emu('ais/send',{'scenario_ids':['type-5']})
 def wait_type5_stored(before):
-    wait(lambda:any(e.get('ais_type')==5 and e['source'].startswith('tcp:') for e in app(f'events?limit=100&after={before}')))
+    try:wait(lambda:any(e.get('ais_type')==5 and e['source'].startswith('tcp:') for e in app(f'events?limit=100&after={before}')))
+    except AssertionError:
+        # Show what the main app received, to tell a lost message from one dropped as a duplicate.
+        stats=app('stats');runtime=stats.get('runtime',stats)
+        print('main stats:',json.dumps({k:runtime.get(k,stats.get(k)) for k in ('tcp_connections','tcp_sentences','ais_duplicates','ais_pending','ais_expired','queue_dropped')}),file=sys.stderr)
+        print('main events:',json.dumps([(e['id'],e['source'],e.get('ais_type'),e['status'],e.get('duplicate_of')) for e in app(f'events?limit=20&after={before}')]),file=sys.stderr)
+        print('receiver status:',json.dumps(rx('status')),file=sys.stderr)
+        raise
     last_stored[0]=time.monotonic()
 def wait(fn):
     until=time.monotonic()+30
