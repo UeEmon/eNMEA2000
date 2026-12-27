@@ -51,13 +51,47 @@ def destinations(existing, extra=''):
     return result
 
 
+def adsb_source(value):
+    """ADSB_RTL_TCP=host:port selects a real rtl_tcp receiver instead of the ADS-B送信模擬部."""
+    if not value:
+        return dict(host='tx', port=1236)
+    host, sep, port = value.rpartition(':')
+    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError('ADSB_RTL_TCP must be host:port')
+    return dict(host=host, port=int(port))
+
+
+def adsb_destinations(existing, extra=''):
+    """$PADSB and AVR to the main app first, then saved destinations, then ADSB_OUTPUTS ($PADSB)."""
+    key = lambda d: (d.get('format', 'padsb'), d['protocol'], d['host'], d['port'])
+    main = [dict(MAIN, format='padsb'),
+            {'enabled': True, 'protocol': 'tcp', 'host': 'host.docker.internal', 'port': 10115, 'format': 'avr'}]
+    result, seen = list(main), {key(d) for d in main}
+    stale = ('padsb', 'tcp', 'host.docker.internal', DEFAULT_MAIN_PORT)
+    for d in existing:
+        if key(d) == stale and MAIN['port'] != DEFAULT_MAIN_PORT:
+            continue
+        if key(d) not in seen:
+            result.append(d)
+            seen.add(key(d))
+    for d in destinations([], extra)[1:]:
+        d['format'] = 'padsb'
+        if key(d) not in seen:
+            result.append(d)
+            seen.add(key(d))
+    if len(result) > 16:
+        raise ValueError('Maximum 16 destinations')
+    return result
+
+
 def configure(stage):
     port = {'main': 80, 'emulator': 8090, 'receiver': 8002,
-            'transmitter-config': 80, 'transmitter-start': 80}[stage]
+            'transmitter-config': 80, 'transmitter-start': 80,
+            'adsb-receiver': 8002, 'adsb-transmitter-start': 8080, 'adsb-transmitter-stop': 8080}[stage]
     headers = {'Content-Type': 'application/json'}
-    if stage == 'receiver':
+    if stage in ('receiver', 'adsb-receiver'):
         headers['X-SDR-Token'] = os.environ['SDR_TOKEN']
-    elif stage.startswith('transmitter-'):
+    elif 'transmitter-' in stage:
         headers['X-SDR-TX-Token'] = os.environ['SDR_TX_TOKEN']
     client = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -96,6 +130,22 @@ def configure(stage):
                 raise RuntimeError('SDR receiver could not connect to modulator RTL-TCP:1235')
             time.sleep(0.25)
         api('start', {})
+    elif stage == 'adsb-receiver':
+        config = api('config')
+        config['input'].update(kind='rtltcp', **adsb_source(os.environ.get('ADSB_RTL_TCP', '')))
+        config['destinations'] = adsb_destinations(config.get('destinations', []),
+                                                   os.environ.get('ADSB_OUTPUTS', ''))
+        api('config', config)
+        api('start', {})
+        deadline = time.monotonic() + 30
+        while not api('status')['destinations'][0]['connected']:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"ADS-B receiver could not connect to main TCP:{MAIN['port']}")
+            time.sleep(0.25)
+    elif stage == 'adsb-transmitter-start':
+        api('start', {})
+    elif stage == 'adsb-transmitter-stop':
+        api('stop', {})
     print(f'Configured: {stage}')
 
 

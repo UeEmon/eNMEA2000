@@ -42,3 +42,20 @@ def test_destinations_limit():
     extra = ','.join(f'udp://10.0.0.{i}:10110' for i in range(16))
     with pytest.raises(ValueError):
         chain.destinations([], extra)
+
+
+def test_adsb_source():
+    assert chain.adsb_source('') == dict(host='tx', port=1236)
+    assert chain.adsb_source('host.docker.internal:1237') == dict(host='host.docker.internal', port=1237)
+    with pytest.raises(ValueError):
+        chain.adsb_source('host:')
+
+
+def test_adsb_destinations_main_padsb_and_avr_first(monkeypatch):
+    monkeypatch.setitem(chain.MAIN, 'port', 10131)
+    ipad = {'enabled': True, 'protocol': 'udp', 'host': '192.168.1.30', 'port': 10110, 'format': 'padsb'}
+    stale = {'enabled': True, 'protocol': 'tcp', 'host': 'host.docker.internal', 'port': 10111, 'format': 'padsb'}
+    result = chain.adsb_destinations([stale, ipad], 'udp://192.168.1.30:10110,udp://192.168.1.31:10110')
+    assert [(d['format'], d['protocol'], d['host'], d['port']) for d in result] == [
+        ('padsb', 'tcp', 'host.docker.internal', 10131), ('avr', 'tcp', 'host.docker.internal', 10115),
+        ('padsb', 'udp', '192.168.1.30', 10110), ('padsb', 'udp', '192.168.1.31', 10110)]

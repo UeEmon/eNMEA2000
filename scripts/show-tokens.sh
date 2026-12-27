@@ -8,4 +8,6 @@ printf '\n管理トークン（他人に見せないでください。各画面�
 printf '  本体           http://localhost:18081  APP_TOKEN     %s\n' "$(env_value .env APP_TOKEN)"
 printf '  NMEA送信模擬部 http://localhost:%s  AIS_TX_TOKEN        %s\n' "$(env_port ais/.env AIS_TX_WEB_PORT 18083)" "$(env_value ais/.env AIS_TX_TOKEN)"
 printf '  NMEA受信部     http://localhost:%s  AIS_RECEIVER_TOKEN  %s\n' "$(env_port ais/.env AIS_RECEIVER_WEB_PORT 18082)" "$(env_value ais/.env AIS_RECEIVER_TOKEN)"
-printf '  NMEAシミュレータ（http://localhost:%s）とADS-B環境はトークン不要です。\n' "$(env_port .env AIS_SIM_WEB_PORT "$(env_port .env EMULATOR_WEB_PORT 8090)")"
+printf '  ADS-B送信模擬部 http://localhost:%s  ADSB_TX_TOKEN       %s\n' "$(env_port adsb/.env ADSB_TX_WEB_PORT 18085)" "$(env_value adsb/.env ADSB_TX_TOKEN)"
+printf '  ADS-B受信部     http://localhost:%s  ADSB_RECEIVER_TOKEN %s\n' "$(env_port adsb/.env ADSB_RECEIVER_WEB_PORT 18084)" "$(env_value adsb/.env ADSB_RECEIVER_TOKEN)"
+printf '  NMEAシミュレータ（http://localhost:%s）とADS-Bシミュレータ（http://localhost:%s）はトークン不要です。\n' "$(env_port .env AIS_SIM_WEB_PORT "$(env_port .env EMULATOR_WEB_PORT 8090)")" "$(env_port .env ADSB_SIM_WEB_PORT "$(env_port .env ADSB_WEB_PORT 8091)")"

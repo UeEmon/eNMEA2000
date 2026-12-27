@@ -1,7 +1,9 @@
 # ADS-B chain, the same shape as ais/compose.yaml:
 #   simulator (AVR 30002) -> tx (PPM I/Q, rtl_tcp 1236) -> receiver -> $PADSB -> eNMEA2000 TCP 10111
-# Start eNMEA2000 first (bash Loop-Back.sh or docker compose up).
-# Real RTL-SDR instead of the simulated chain: see docs/ADSB_DESIGN.md 7.2.
+# Start eNMEA2000 first (bash Loop-Back.sh or docker compose up), then from the repository root:
+#   python3 adsb/setup.py && docker compose -f adsb/compose.yaml up -d --build --wait
+# Real RTL-SDR instead of the simulated chain: set the input on the ADS-B受信部 page
+# (or ADSB_RTL_TCP with Loop-Back.sh); see docs/ADSB_DESIGN.md 7.2.
 name: enmea-adsb
 x-logging: &logging
   driver: json-file
@@ -31,19 +33,27 @@ services:
       timeout: 3s
       retries: 10
     logging: *logging
-  # ADS-B送信模擬部: AVR in -> PPM I/Q out as rtl_tcp (1236)
+  # ADS-B送信模擬部: AVR in -> PPM I/Q out as rtl_tcp (1236), with a settings page like the NMEA送信模擬部.
+  # Software I/Q only. Nothing is transmitted on 1090 MHz.
   tx:
     build: .
     image: enmea-adsb:local
     restart: unless-stopped
     init: true
-    # Software I/Q only. Nothing is transmitted on 1090 MHz.
-    command: ["python", "-m", "adsb.sdrtx", "--avr-tcp", "simulator:30002", "--rtltcp", "1236",
-              "--amplitude", "${ADSB_TX_AMPLITUDE:-0.6}", "--noise", "${ADSB_TX_NOISE:-0.02}"]
+    command: ["python", "-m", "adsb.txservice"]
+    environment:
+      SDR_TX_TOKEN: ${ADSB_TX_TOKEN:?Run python3 adsb/setup.py first}
+      # First start only; afterwards the settings saved on the page (tx-data) are used.
+      ADSB_TX_SOURCE: simulator:30002
+      ADSB_TX_AMPLITUDE: ${ADSB_TX_AMPLITUDE:-0.6}
+      ADSB_TX_NOISE: ${ADSB_TX_NOISE:-0.02}
     ports:
+      - "${ADSB_TX_WEB_BIND:-127.0.0.1}:${ADSB_TX_WEB_PORT:-18085}:8080/tcp"
       - "${ADSB_BIND:-127.0.0.1}:1236:1236/tcp"
+    volumes:
+      - tx-data:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 1236), 3).close()"]
+      test: ["CMD", "python", "-c", "import socket, urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2); socket.create_connection(('127.0.0.1', 1236), 3).close()"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -51,25 +61,76 @@ services:
       simulator:
         condition: service_healthy
     logging: *logging
-  # ADS-B受信部: 1090ES demodulation -> $PADSB (TCP 10111) and AVR (TCP 10115) to eNMEA2000
+  # ADS-B受信部 (3 containers, like the NMEA受信部): receiver = 1090ES decoder on the SDR input,
+  # receiver-router = $PADSB / AVR forwarding and the authenticated API, receiver-web = the settings page.
   receiver:
     build: .
     image: enmea-adsb:local
     restart: unless-stopped
     init: true
-    # ADSB_INPUT/ADSB_SOURCE: --rtltcp tx:1236 (default, simulated I/Q),
-    #   --rtltcp host.docker.internal:1234 (real RTL-SDR via rtl_tcp on the host),
-    #   --avr-tcp host:30002 (dump1090/readsb raw output)
-    command: ["python", "-m", "adsb.receiver", "${ADSB_INPUT:---rtltcp}", "${ADSB_SOURCE:-tx:1236}",
-              "--output", "${ADSB_OUTPUTS:-tcp://${ENMEA_TARGET:-host.docker.internal:10111}}",
-              "--avr-forward", "tcp://${ENMEA_AVR_TARGET:-host.docker.internal:10115}", "--quiet"]
+    command: ["python", "-m", "adsb.rxservice"]
+    environment:
+      SDR_ROLE: receiver
+    volumes:
+      - ./iq:/iq:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+  receiver-router:
+    build: .
+    image: enmea-adsb:local
+    restart: unless-stopped
+    init: true
+    command: ["python", "-m", "adsb.rxservice"]
+    environment:
+      SDR_ROLE: router
+      SDR_TOKEN: ${ADSB_RECEIVER_TOKEN:?Run python3 adsb/setup.py first}
+      # First start only; afterwards the settings saved on the ADS-B受信部 page (receiver-data) are used.
+      #   ADSB_INPUT/ADSB_SOURCE: --rtltcp tx:1236 (simulated I/Q), --rtltcp host.docker.internal:1234
+      #   (real RTL-SDR via rtl_tcp on the host), --avr-tcp host:30002 (dump1090/readsb raw output)
+      ADSB_INPUT: ${ADSB_INPUT:---rtltcp}
+      ADSB_SOURCE: ${ADSB_SOURCE:-tx:1236}
+      ADSB_OUTPUTS: ${ADSB_OUTPUTS:-}
+      ENMEA_TARGET: ${ENMEA_TARGET:-host.docker.internal:10111}
+      ENMEA_AVR_TARGET: ${ENMEA_AVR_TARGET:-host.docker.internal:10115}
+    volumes:
+      - receiver-data:/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      tx:
+      receiver:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+  receiver-web:
+    build:
+      context: .
+      target: web
+    image: enmea-adsb-receiver-web:local
+    restart: unless-stopped
+    ports:
+      - "${ADSB_RECEIVER_BIND:-127.0.0.1}:${ADSB_RECEIVER_WEB_PORT:-18084}:80"
+    depends_on:
+      receiver-router:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/health]
+      interval: 10s
+      timeout: 3s
+      retries: 6
     logging: *logging
 # The fixed name keeps the fleet saved under the earlier project name (eadsb2000).
 volumes:
   sim-data:
     name: eadsb2000_sim-data
+  tx-data:
+  receiver-data:

@@ -29,6 +29,7 @@ MAX_AGE = 2.0      # frames older than this are stale positions; drop them
 class Transmitter:
     def __init__(self, amplitude=0.6, noise=0.02, offset=0.0, max_queue=4096):
         self.amplitude, self.noise, self.offset = amplitude, noise, offset
+        self.enabled = True             # False: noise only (変調停止 on the ADS-B送信模擬部 page)
         self.frames = queue.Queue(max_queue)
         self.client = None
         self.lock = threading.Lock()
@@ -36,7 +37,7 @@ class Transmitter:
 
     def ingest(self, frame: str):
         self.counts['frames'] += 1
-        if self.client is None:
+        if not self.enabled or self.client is None:
             self.counts['dropped'] += 1     # nobody listening: like a radio with no receiver
             return
         try:

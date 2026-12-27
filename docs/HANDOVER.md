@@ -29,8 +29,8 @@ NMEA0183/AISをUDP・TCPでリアルタイム受信し、またはファイル�
 | NMEA送信模擬部 | NMEA AISをGMSK変調、RTL-TCP I/Q配信、CU8ファイル生成 | `ais/tx/server.py`、`ais/tx/modulator.py` |
 | NMEA受信部 | AIS-catcherによる復調、NMEA検証・ログ・TCP/UDP配信、管理Web | `ais/receiver/engine.py`、`ais/receiver/core.py`、`ais/receiver/service.py` |
 | ADS-Bシミュレータ | 複数機・Web 8091、AVR 30002 | `adsb/adsb/simulator.py`、`adsb/adsb/simweb.py` |
-| ADS-B送信模擬部 | AVRをPPM変調、RTL-TCP I/Q 1236 | `adsb/adsb/sdrtx.py`、`adsb/adsb/ppm.py` |
-| ADS-B受信部 | 1090ES復調、`$PADSB`をTCP 10111、AVRをTCP 10115へ | `adsb/adsb/receiver.py` |
+| ADS-B送信模擬部 | AVRをPPM変調、RTL-TCP I/Q 1236、管理Web | `adsb/adsb/txservice.py`、`adsb/adsb/sdrtx.py`、`adsb/adsb/ppm.py` |
+| ADS-B受信部 | 1090ES復調、航空機追跡、`$PADSB`・AVRのTCP/UDP配信、ログ、管理Web（3コンテナ） | `adsb/adsb/rxcore.py`、`adsb/adsb/rxservice.py`、`adsb/adsb/receiver.py` |
 | iPad | Swift受信・解析・SQLite、SwiftUI、同梱CesiumをWKWebViewで描画 | `ipad/App/`、`ipad/Sources/` |
 | AWS配備 | ECR、EC2、ALB、EBS、Secrets Manager、CloudWatch、SSM | `aws/deploy.py`、`aws/cloudformation.json`、`aws/bootstrap.sh` |
 
@@ -111,6 +111,8 @@ bash Loop-Back.sh
 | NMEAシミュレータWeb | 127.0.0.1:8090/TCP | 8090 | ログイントークンなし |
 | NMEA受信部管理Web | 127.0.0.1:18082/TCP（`AIS_RECEIVER_WEB_PORT`） | 80 | `ais/.env` の `AIS_RECEIVER_TOKEN` |
 | NMEA送信模擬部管理Web | 127.0.0.1:18083/TCP（`AIS_TX_WEB_PORT`） | 80 | `ais/.env` の `AIS_TX_TOKEN` |
+| ADS-B受信部管理Web | 127.0.0.1:18084/TCP（`ADSB_RECEIVER_WEB_PORT`） | 80 | `adsb/.env` の `ADSB_RECEIVER_TOKEN` |
+| ADS-B送信模擬部管理Web | 127.0.0.1:18085/TCP（`ADSB_TX_WEB_PORT`） | 8080 | `adsb/.env` の `ADSB_TX_TOKEN` |
 | 本体NMEA入力 | 0.0.0.0:10110/UDP、10111/TCP | 同番号 | トークン認証なし、CIDR制限あり |
 | 変調用NMEA入力 | 0.0.0.0:10113/TCP・UDP | 10113 | データポート認証なし |
 | 模擬I/Q出力 | 0.0.0.0:1235/TCP | 1235 | データポート認証なし、受信接続1台 |
