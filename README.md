@@ -55,18 +55,19 @@ bash Loop-Back.sh
 
 既に取得済みなら、リポジトリ内で `git pull --ff-only` の後に `bash Loop-Back.sh` を実行します。
 AISとADS-Bをすべて一度に起動します。ADS-Bは [adsb/](adsb/README.md) にあります（`ADSB_ENABLE=0` でADS-Bを起動しません）。
-起動完了後に、各画面の管理トークン（`APP_TOKEN`、`AIS_RECEIVER_TOKEN`、`AIS_TX_TOKEN`）を表示します。あとから確認するときは `bash scripts/show-tokens.sh` を実行します。表示したくない場合は `SHOW_TOKENS=0 bash Loop-Back.sh` とします。
+起動完了後に、各画面の管理トークン（`APP_TOKEN`、`AIS_RECEIVER_TOKEN`、`AIS_TX_TOKEN`、`ADSB_RECEIVER_TOKEN`、`ADSB_TX_TOKEN`）を表示します。あとから確認するときは `bash scripts/show-tokens.sh` を実行します。表示したくない場合は `SHOW_TOKENS=0 bash Loop-Back.sh` とします。
 ホストへのPython・Node.jsのインストールは不要です。初回はビルドに時間がかかります。
 本体（DBを含む）と、AIS・ADS-Bの2系統を起動し、起動完了を待ちます。2系統は同じ形にそろえてあります。
 
 | 役割 | AIS（`ais/`、Composeプロジェクト `enmea-ais`） | ADS-B（`adsb/`、Composeプロジェクト `enmea-adsb`） |
 |---|---|---|
 | シミュレータ | NMEAシミュレータ（サービス `simulator`） | ADS-Bシミュレータ（サービス `simulator`） |
-| 送信模擬部 | NMEA送信模擬部（サービス `tx`） | ADS-B送信模擬部（サービス `tx`） |
-| 受信部 | NMEA受信部（サービス `receiver`、`receiver-router`、`receiver-web`） | ADS-B受信部（サービス `receiver`） |
+| 送信模擬部 | NMEA送信模擬部（サービス `tx`、管理画面） | ADS-B送信模擬部（サービス `tx`、管理画面） |
+| 受信部 | NMEA受信部（サービス `receiver`、`receiver-router`、`receiver-web`） | ADS-B受信部（サービス `receiver`、`receiver-router`、`receiver-web`） |
+| 管理トークン・Webポート | `ais/.env`（`ais/setup.py` が生成） | `adsb/.env`（`adsb/setup.py` が生成） |
 
-NMEA受信部は、AIS-catcherを動かす `receiver`、転送と管理APIの `receiver-router`、管理画面の `receiver-web` の3コンテナです。受信部だけを動かすときは、AISは `docker compose -f ais/compose.yaml up -d --build --wait receiver-web`、ADS-Bは `docker compose -f adsb/compose.yaml up -d --build --wait --no-deps receiver` とします。
-不足する `.env` と `ais/.env` だけを生成し、既存の秘密情報・保存データは保持します。再実行も可能です。
+受信部はどちらも、復調エンジンを動かす `receiver`（AISはAIS-catcher、ADS-Bは1090ES復調）、転送と管理APIの `receiver-router`、管理画面の `receiver-web` の3コンテナです。管理画面も同じ操作（入力方式の選択、配信先、受信開始・停止、接続状況、受信ログ）にそろえてあります。受信部だけを動かすときは、`docker compose -f ais/compose.yaml up -d --build --wait receiver-web` または `docker compose -f adsb/compose.yaml up -d --build --wait receiver-web` とします。
+不足する `.env`・`ais/.env`・`adsb/.env`（不足するキーだけを追記）を生成し、既存の秘密情報・保存データは保持します。再実行も可能です。
 
 以前の構成（`emulator/`・`sdr-tx/`・`sdr/` とADS-Bの `eadsb2000`）で動かしていた場合も、`git pull` の後に `bash Loop-Back.sh` を実行するだけで移行できます。旧構成のコンテナを停止し、保存データ（ボリューム）はそのまま新しい構成で使います。`sdr/.env`・`sdr-tx/.env` のトークンとWebポートは `ais/.env` に引き継ぎます。
 
@@ -77,8 +78,10 @@ NMEA受信部は、AIS-catcherを動かす `receiver`、転送と管理APIの `r
 | ADS-Bシミュレータ | http://localhost:8091 | 不要 |
 | NMEA受信部 | http://localhost:18082 | `ais/.env` の `AIS_RECEIVER_TOKEN` |
 | NMEA送信模擬部 | http://localhost:18083 | `ais/.env` の `AIS_TX_TOKEN` |
+| ADS-B受信部 | http://localhost:18084 | `adsb/.env` の `ADSB_RECEIVER_TOKEN` |
+| ADS-B送信模擬部 | http://localhost:18085 | `adsb/.env` の `ADSB_TX_TOKEN` |
 
-他のアプリが18082／18083を使っている場合は、`ais/.env` の `AIS_RECEIVER_WEB_PORT`・`AIS_TX_WEB_PORT` を空いている番号に変えて `bash Loop-Back.sh` を再実行します（例：`AIS_RECEIVER_WEB_PORT=18092`、`AIS_TX_WEB_PORT=18093`）。起動完了時の表示も変更後の番号になります。
+他のアプリが18082／18083を使っている場合は、`ais/.env` の `AIS_RECEIVER_WEB_PORT`・`AIS_TX_WEB_PORT` を空いている番号に変えて `bash Loop-Back.sh` を再実行します（例：`AIS_RECEIVER_WEB_PORT=18092`、`AIS_TX_WEB_PORT=18093`）。ADS-B側の18084／18085は `adsb/.env` の `ADSB_RECEIVER_WEB_PORT`・`ADSB_TX_WEB_PORT` で変更します。起動完了時の表示も変更後の番号になります。
 本体のNMEA受信（TCP 10111）、NMEAシミュレータのWeb（8090）、ADS-BシミュレータのWeb（8091）、ADS-Bシミュレータの外部機体入力（30010）が他のアプリと重なる場合は、ルートの `.env` に `TCP_HOST_PORT`・`AIS_SIM_WEB_PORT`・`ADSB_SIM_WEB_PORT`・`ADSB_EXTERNAL_PORT` を書いて再実行します（例：`TCP_HOST_PORT=10131`、`AIS_SIM_WEB_PORT=18090`、`ADSB_SIM_WEB_PORT=18091`）。以前の名前 `EMULATOR_WEB_PORT`・`ADSB_WEB_PORT` もそのまま使えます。NMEA受信部・ADS-B受信部・NMEAシミュレータの送り先も自動で合わせます。外部機器から本体へ送る場合も変更後の番号を使います。
 
 起動後、次の経路を自動設定し、本体の受信、NMEA受信部の受信、変調を開始します。

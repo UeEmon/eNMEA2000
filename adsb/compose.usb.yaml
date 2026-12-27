@@ -1,13 +1,11 @@
 # Linux Docker Engine only: USB RTL-SDR directly in the receiver container.
-#   docker compose -f compose.yaml -f compose.usb.yaml up -d --build --no-deps receiver
+#   docker compose -f compose.yaml -f compose.usb.yaml up -d --build --wait
+# then choose 「RTL-SDR USB（Linux）」 on the ADS-B受信部 page and press 受信開始.
 # Root is limited to the receiver for USB access. Docker Desktop (Mac/Windows)
-# cannot pass USB through; run rtl_tcp on the host instead (ADSB_SOURCE).
+# cannot pass USB through; run rtl_tcp on the host instead (input RTL-TCP).
 services:
   receiver:
     user: "0:0"
-    command: ["python", "-m", "adsb.receiver", "--rtlsdr", "${ADSB_USB_DEVICE:-0}",
-              "--output", "${ADSB_OUTPUTS:-tcp://${ENMEA_TARGET:-host.docker.internal:10111}}",
-              "--avr-forward", "tcp://${ENMEA_AVR_TARGET:-host.docker.internal:10115}", "--quiet"]
     device_cgroup_rules:
       - "c 189:* rmw"
     volumes:

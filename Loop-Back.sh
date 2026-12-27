@@ -11,7 +11,7 @@ set -Eeuo pipefail
 # Host ports 1235/1236 belong to the NMEA and ADS-B transmit emulators (ais/ tx, adsb/ tx).
 # Extra outputs besides the main app (kept on re-run, also editable in the SDR receiver UI):
 #   AIS_OUTPUTS=udp://192.168.1.30:10110,tcp://192.168.1.31:10111   (AIS NMEA to iPads etc.)
-#   ADSB_OUTPUTS=tcp://host.docker.internal:10111,udp://192.168.1.30:10110   ($PADSB to iPads too; read by adsb/)
+#   ADSB_OUTPUTS=udp://192.168.1.30:10110   ($PADSB to iPads etc., also editable in the ADS-B受信部 UI)
 AIS_OUTPUTS="${AIS_OUTPUTS:-}"
 AIS_RTL_TCP="${AIS_RTL_TCP:-}"
 ADSB_RTL_TCP="${ADSB_RTL_TCP:-}"
@@ -32,12 +32,13 @@ docker info >/dev/null
 docker compose version >/dev/null
 
 phase='設定ファイルの作成'
-if [ ! -f .env ] || [ ! -f ais/.env ]; then
+if [ ! -f .env ] || [ ! -f ais/.env ] || ! grep -q '^ADSB_RECEIVER_TOKEN=' adsb/.env 2>/dev/null \
+    || ! grep -q '^ADSB_TX_TOKEN=' adsb/.env; then
   # Match the host user so mode-0600 secrets remain readable on Linux.
   docker run --rm --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=$ROOT,target=/work" -w /work \
     python:3.12-slim python -c \
-    'import runpy; [runpy.run_path(p, run_name="__main__") for p in ("scripts/setup.py", "ais/setup.py")]'
+    'import runpy; [runpy.run_path(p, run_name="__main__") for p in ("scripts/setup.py", "ais/setup.py", "adsb/setup.py")]'
 fi
 
 # Ports: the shell environment wins over the project's .env, as in docker compose.
@@ -89,28 +90,38 @@ if [ -z "$AIS_RTL_TCP" ]; then
   compose_in ais exec -T tx python - transmitter-start < scripts/configure-sdr-chain.py
 fi
 
-# ADS-B (adsb/): simulator -> tx -> receiver -> $PADSB to TCP 10111.
+# ADS-B (adsb/): simulator -> tx -> receiver -> $PADSB to TCP 10111, configured like AIS through each
+# service's own API (ADSB_RTL_TCP: the receiver reads the real dongle and the transmit emulator is stopped).
 adsb_started=''
 if [ "${ADSB_ENABLE:-1}" != 0 ]; then
   phase='ADS-Bの起動'
   printf '\n起動中: adsb\n'
+  compose_in adsb up -d --build --wait --remove-orphans
+  phase='ADS-B連接設定'
+  compose_in adsb exec -T -e ADSB_RTL_TCP="$ADSB_RTL_TCP" -e ADSB_OUTPUTS="${ADSB_OUTPUTS:-}" -e MAIN_TCP_PORT="$TCP_HOST_PORT" receiver-router python - adsb-receiver < scripts/configure-sdr-chain.py
   if [ -n "$ADSB_RTL_TCP" ]; then
-    # Real dongle: only the receiver, reading I/Q from rtl_tcp.
-    ADSB_INPUT=--rtltcp ADSB_SOURCE="$ADSB_RTL_TCP" compose_in adsb up -d --build --wait --no-deps receiver
+    compose_in adsb exec -T tx python - adsb-transmitter-stop < scripts/configure-sdr-chain.py
   else
-    compose_in adsb up -d --build --wait
+    compose_in adsb exec -T tx python - adsb-transmitter-start < scripts/configure-sdr-chain.py
   fi
   adsb_started=1
 fi
 
 ais_rx_port="$(env_port ais/.env AIS_RECEIVER_WEB_PORT 18082)"
 ais_tx_port="$(env_port ais/.env AIS_TX_WEB_PORT 18083)"
+adsb_rx_port="$(env_port adsb/.env ADSB_RECEIVER_WEB_PORT 18084)"
+adsb_tx_port="$(env_port adsb/.env ADSB_TX_WEB_PORT 18085)"
 printf '\n全環境の起動が完了しました。接続先:\n'
 printf '  本体             http://localhost:18081  (.env の APP_TOKEN)\n'
 printf '  NMEAシミュレータ http://localhost:%s\n' "$AIS_SIM_WEB_PORT"
 printf '  NMEA送信模擬部   http://localhost:%s  (ais/.env の AIS_TX_TOKEN)\n' "$ais_tx_port"
 printf '  NMEA受信部       http://localhost:%s  (ais/.env の AIS_RECEIVER_TOKEN)\n' "$ais_rx_port"
-printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・AIS_SIM_WEB_PORT・ADSB_SIM_WEB_PORT・ADSB_EXTERNAL_PORT、ais/.env の AIS_RECEIVER_WEB_PORT・AIS_TX_WEB_PORT で変更できます。\n'
+if [ -n "$adsb_started" ]; then
+  printf '  ADS-Bシミュレータ http://localhost:%s\n' "$ADSB_SIM_WEB_PORT"
+  printf '  ADS-B送信模擬部  http://localhost:%s  (adsb/.env の ADSB_TX_TOKEN)\n' "$adsb_tx_port"
+  printf '  ADS-B受信部      http://localhost:%s  (adsb/.env の ADSB_RECEIVER_TOKEN)\n' "$adsb_rx_port"
+fi
+printf '他のアプリとポートが衝突する場合は .env の TCP_HOST_PORT・AIS_SIM_WEB_PORT・ADSB_SIM_WEB_PORT・ADSB_EXTERNAL_PORT、ais/.env の AIS_RECEIVER_WEB_PORT・AIS_TX_WEB_PORT、adsb/.env の ADSB_RECEIVER_WEB_PORT・ADSB_TX_WEB_PORT で変更できます。\n'
 if [ -n "$AIS_RTL_TCP" ]; then
   printf 'AIS: 実機RTL-SDR（rtl_tcp %s, 162 MHz）→ NMEA受信部 → TCP:%s → 本体。NMEA受信部の受信は開始済みです。\n' "$AIS_RTL_TCP" "$TCP_HOST_PORT"
 else
@@ -118,10 +129,9 @@ else
   printf 'NMEA受信部の受信と変調は開始済みです。NMEAシミュレータのWeb画面でデータ送信を開始してください。\n'
 fi
 if [ -n "$adsb_started" ] && [ -n "$ADSB_RTL_TCP" ]; then
-  printf 'ADS-B: 実機RTL-SDR（rtl_tcp %s, 1090 MHz）→ ADS-B受信部 → $PADSB TCP:%s → 本体。\n' "$ADSB_RTL_TCP" "$TCP_HOST_PORT"
+  printf 'ADS-B: 実機RTL-SDR（rtl_tcp %s, 1090 MHz）→ ADS-B受信部 → $PADSB TCP:%s → 本体。ADS-B受信部の受信は開始済み、ADS-B送信模擬部の変調は停止しています。\n' "$ADSB_RTL_TCP" "$TCP_HOST_PORT"
 elif [ -n "$adsb_started" ]; then
-  printf 'ADS-B: ADS-Bシミュレータ → AVR:30002 → ADS-B送信模擬部 → RTL-TCP:1236 → ADS-B受信部 → $PADSB TCP:%s → 本体。航空機は地図に表示されます。\n' "$TCP_HOST_PORT"
-  printf '  ADS-Bシミュレータ http://localhost:%s  (複数機の諸元を一括設定)\n' "$ADSB_SIM_WEB_PORT"
+  printf 'ADS-B: ADS-Bシミュレータ → AVR:30002 → ADS-B送信模擬部 → RTL-TCP:1236 → ADS-B受信部 → $PADSB TCP:%s → 本体。ADS-B受信部の受信と変調は開始済みで、航空機は地図に表示されます。\n' "$TCP_HOST_PORT"
   printf '  他のプログラム（KAI-ORCASなど）の機体は $PADSB で TCP:%s へ\n' "$ADSB_EXTERNAL_PORT"
 else
   printf 'ADS-B環境は起動していません（ADSB_ENABLE=0）。\n'

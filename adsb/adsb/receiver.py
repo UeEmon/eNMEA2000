@@ -188,6 +188,7 @@ def main(argv=None):
     src.add_argument('--iq', help='CU8 I/Q file at 2 Msps')
     src.add_argument('--rtltcp', type=_hostport, help='host:port of rtl_tcp I/Q (adsb.sdrtx 1236 or rtl_tcp)')
     src.add_argument('--rtlsdr', metavar='DEVICE', help='USB RTL-SDR index or serial (rtl_sdr tool)')
+    p.add_argument('--gain', default='0', help='USB RTL-SDR tuner gain in dB for --rtlsdr (0 = auto)')
     p.add_argument('--forward', type=_hostport, help='send aircraft to eNMEA2000 TCP (10111)')
     p.add_argument('--output', action='append', default=[], metavar='LIST',
                    help='comma-separated tcp://host:port or udp://host:port; repeatable '
@@ -217,7 +218,7 @@ def main(argv=None):
     elif args.rtltcp:
         frames = demodulated(rtltcp.stream(args.rtltcp, ppm.RATE))
     elif args.rtlsdr is not None:
-        frames = demodulated(rtltcp.usb(args.rtlsdr, ppm.RATE))
+        frames = demodulated(rtltcp.usb(args.rtlsdr, ppm.RATE, args.gain))
     elif args.avr_file:
         frames = avr_lines(sys.stdin if args.avr_file == '-' else open(args.avr_file))
     else:

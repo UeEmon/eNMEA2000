@@ -172,7 +172,7 @@ docker compose up -d --build --wait
 # 既定：simulator → tx（rtl_tcp 1236）→ receiver → 本体 TCP 10111
 ```
 
-Composeプロジェクト名は `enmea-adsb`、サービスは `simulator`（ADS-Bシミュレータ）・`tx`（ADS-B送信模擬部）・`receiver`（ADS-B受信部）で、AIS系統の `ais/compose.yaml`（`enmea-ais`）と同じ名前にそろえています。旧プロジェクト名 `eadsb2000` で保存した機体の諸元（ボリューム `eadsb2000_sim-data`）はそのまま使います。
+Composeプロジェクト名は `enmea-adsb`、サービスは `simulator`（ADS-Bシミュレータ）・`tx`（ADS-B送信模擬部、管理画面 18085）・`receiver`／`receiver-router`／`receiver-web`（ADS-B受信部、管理画面 18084）で、AIS系統の `ais/compose.yaml`（`enmea-ais`）と同じ名前と構成にそろえています。`receiver` は入力に合わせて `python -m adsb.receiver` を起動し、CRCが正しいフレームをAVR行としてUDP 10116で `receiver-router` へ渡します。`receiver-router` が航空機を追跡して `$PADSB` とAVRを配信先へ送ります。管理トークンとWebポートは `adsb/.env`（`python3 setup.py` が生成）にあります。旧プロジェクト名 `eadsb2000` で保存した機体の諸元（ボリューム `eadsb2000_sim-data`）はそのまま使います。
 
 | 変数 | 既定値 | 内容 |
 |---|---|---|
@@ -180,12 +180,14 @@ Composeプロジェクト名は `enmea-adsb`、サービスは `simulator`（ADS
 | `ADSB_BIND` | 127.0.0.1 | シミュレータのAVR出力（30002）とWeb画面の公開先 |
 | `ADSB_EXTERNAL_PORT` | 30010 | 他のプログラムの機体（`$PADSB`）を受けるホスト側ポート（6.3節） |
 | `ADSB_SIM_WEB_PORT` | 8091 | シミュレータWeb画面のホスト側ポート（6.2節）。旧名 `ADSB_WEB_PORT` も有効 |
-| `ADSB_TX_AMPLITUDE` / `ADSB_TX_NOISE` | 0.6 / 0.02 | ADS-B送信模擬部の振幅・雑音 |
-| `ADSB_INPUT` | `--rtltcp` | 受信部の入力種別（`--rtltcp` または `--avr-tcp`） |
-| `ADSB_SOURCE` | tx:1236 | 受信部の入力元 `host:port` |
-| `ADSB_USB_DEVICE` | 0 | USB直結時のRTL-SDR番号（`compose.usb.yaml`） |
-| `ADSB_OUTPUTS` | tcp://host.docker.internal:10111 | 出力先（複数可、7.3節） |
-| `ENMEA_TARGET` | host.docker.internal:10111 | `ADSB_OUTPUTS` 未指定時の本体TCP（旧設定との互換用） |
+| `ADSB_TX_AMPLITUDE` / `ADSB_TX_NOISE` | 0.6 / 0.02 | ADS-B送信模擬部の振幅・雑音（初回のみ。以降は画面の設定） |
+| `ADSB_INPUT` | `--rtltcp` | 受信部の入力種別（`--rtltcp` または `--avr-tcp`、初回のみ） |
+| `ADSB_SOURCE` | tx:1236 | 受信部の入力元 `host:port`（初回のみ） |
+| `ADSB_OUTPUTS` | （なし） | `$PADSB` の出力先（複数可、7.3節、初回のみ） |
+| `ENMEA_TARGET` / `ENMEA_AVR_TARGET` | host.docker.internal:10111 / :10115 | `$PADSB`（`ADSB_OUTPUTS` 未指定時）とAVRの本体宛先（初回のみ） |
+| `ADSB_RECEIVER_WEB_PORT` / `ADSB_TX_WEB_PORT` | 18084 / 18085 | 管理画面のホスト側ポート（`adsb/.env`） |
+
+「初回のみ」の変数は、保存済みの設定がないときの初期値です。以降はADS-B受信部・ADS-B送信模擬部の画面で変更します。
 
 eNMEA2000の `bash Loop-Back.sh` は、このCompose（`adsb/compose.yaml`）も起動します（`ADSB_ENABLE=0` で起動しません）。
 
@@ -199,25 +201,26 @@ eNMEA2000の `bash Loop-Back.sh` は、このCompose（`adsb/compose.yaml`）も
 # Mac（Docker DesktopはUSBを渡せないため、端末で rtl_tcp を動かす）
 brew install librtlsdr
 rtl_tcp -a 0.0.0.0 -p 1234 -s 2000000 -f 1090000000 -d 0
-ADSB_SOURCE=host.docker.internal:1234 docker compose up -d --build --no-deps receiver
+# → ADS-B受信部の画面で 入力方式 RTL-TCP、host.docker.internal、1234 を保存して受信開始
 
 # Linux（USBをコンテナへ直結）
-docker compose -f compose.yaml -f compose.usb.yaml up -d --build --no-deps receiver
+docker compose -f compose.yaml -f compose.usb.yaml up -d --build --wait
+# → 画面で 入力方式 RTL-SDR USB（シリアル番号、ゲイン）を保存して受信開始
 
 # dump1090/readsb を使う場合（AVR生出力）
-ADSB_INPUT=--avr-tcp ADSB_SOURCE=192.168.1.50:30002 docker compose up -d --build --no-deps receiver
+# → 画面で 入力方式 AVR、192.168.1.50、30002 を保存して受信開始
 ```
 
 いずれも出力は `$PADSB` として eNMEA2000本体（TCP 10111）へ入ります。eNMEA2000の `Loop-Back.sh` からは `ADSB_RTL_TCP=host.docker.internal:1234` で同じ切替ができます。
 
 ### 7.3 複数の出力先（本体＋iPad等）
 
-受信部は、本体以外にもiPadなど複数の宛先へ同時に出力できます。`--output`（Composeでは `ADSB_OUTPUTS`）に、カンマ区切りで `プロトコル://ホスト:ポート` を並べます。どの宛先にも `$PADSB` を送ります。
+受信部は、本体以外にもiPadなど複数の宛先へ同時に出力できます。Dockerでは、ADS-B受信部の画面の「配信先」で宛先ごとに形式（`$PADSB`／AVR）・TCP／UDP・ホスト・ポートを追加します（最大16件、宛先ごとに独立した送信キュー）。`ADSB_OUTPUTS` は初回の初期値で、`Loop-Back.sh` 実行時は保存済みの配信先に追加します。コマンドラインでは `--output` に、カンマ区切りで `プロトコル://ホスト:ポート` を並べます。どの宛先にも `$PADSB` を送ります。
 
 | 項目 | 指定 |
 |---|---|
 | プロトコル | `tcp`（接続して送信、切断時は5秒後に再接続）、`udp`（ユニキャスト） |
-| 件数 | 制限なし。1つの宛先が落ちても他の宛先への送信は続く |
+| 件数 | 画面では最大16件（コマンドラインは制限なし）。1つの宛先が落ちても他の宛先への送信は続く |
 
 ```bash
 # 本体（TCP）と iPad 2台（UDP）へ同時出力。すべて $PADSB
