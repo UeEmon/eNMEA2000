@@ -28,12 +28,17 @@ def app(path,data=None):return request(18081,'/api/'+path,data)
 def emu(path,data=None):return request(8090,'/api/'+path,data)
 # The main app drops the same AIS from another source within AIS_DEDUP_SECONDS (10 s) as a duplicate.
 # The receiver reconnects to the main app when its config changes (new source port), so the same Type 5
-# is only sent again once that window has passed.
+# is only sent again once that window has passed since the main app stored the previous copy. The window
+# counts from when the main app received it, which the I/Q path delays by a varying few seconds, so it is
+# measured from when this test saw the copy stored, never from the send.
 DEDUP_SECONDS=11
-last_send=[None]
+last_stored=[None]
 def send_type5():
-    if last_send[0] is not None:time.sleep(max(0,DEDUP_SECONDS-(time.monotonic()-last_send[0])))
-    emu('ais/send',{'scenario_ids':['type-5']});last_send[0]=time.monotonic()
+    if last_stored[0] is not None:time.sleep(max(0,DEDUP_SECONDS-(time.monotonic()-last_stored[0])))
+    emu('ais/send',{'scenario_ids':['type-5']})
+def wait_type5_stored(before):
+    wait(lambda:any(e.get('ais_type')==5 and e['source'].startswith('tcp:') for e in app(f'events?limit=100&after={before}')))
+    last_stored[0]=time.monotonic()
 def wait(fn):
     until=time.monotonic()+30
     while not fn():
@@ -54,7 +59,7 @@ def main():
         assert tx('status')['enabled'] and tx('status')['client'] is not None
         before=max([e['id'] for e in app('events?limit=100')],default=0)
         send_type5()
-        wait(lambda:any(e.get('ais_type')==5 and e['source'].startswith('tcp:') for e in app(f'events?limit=100&after={before}')))
+        wait_type5_stored(before)
         print('PASS: launcher configured and started the full SDR chain; Type 5 reached main without reconfiguration')
     enabled=app('stats')['udp_enabled'];old_rx=rx('config');old_tx=tx('config');old_output=emu('output')
     # /api/output GET returns the saved configuration under output in current emulator.
@@ -69,7 +74,7 @@ def main():
             emu('output',{'protocol':protocol,'host':'host.docker.internal','port':10113})
             before=max([e['id'] for e in app('events?limit=100')],default=0)
             send_type5()
-            wait(lambda:any(e.get('ais_type')==5 and e['source'].startswith('tcp:') for e in app(f'events?limit=100&after={before}')))
+            wait_type5_stored(before)
             print(f'PASS: emulator {protocol.upper()} NMEA -> GMSK I/Q -> RTL-TCP -> AIS-catcher -> main PostgreSQL/REST Type 5')
         tx('stop',{});time.sleep(.2);count=tx('status')['counts'].get('modulated',0)
         emu('ais/send',{'scenario_ids':['type-5']});time.sleep(.5)
