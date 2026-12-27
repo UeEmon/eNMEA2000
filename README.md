@@ -22,13 +22,13 @@ macOS／Linux：
 bash start.sh
 ```
 
-macOSで本体・独立TCPエミュレータをまとめて構築し、DB保存まで自動確認する場合は、リポジトリのルートから次を実行します。ホスト側のPythonは不要です。Docker Desktopを起動してから実行してください。
+macOSで本体とNMEAシミュレータをまとめて構築し、DB保存まで自動確認する場合は、リポジトリのルートから次を実行します。ホスト側のPythonは不要です。Docker Desktopを起動してから実行してください。
 
 ```bash
 bash verify-macos.sh
 ```
 
-成功すると本体 `http://localhost:18081`、エミュレータ `http://localhost:8090` が利用できます。`.env` の `APP_TOKEN` で本体にログインします。スクリプトの試験では疑似データを送信・保存するため、検証用のDBで実行してください。M1/M2/M3/M4系MacとIntel MacではDocker Desktopの各CPU向けLinuxコンテナを使用します。終了時は `docker compose -f emulator/compose.yaml down` と `docker compose down` を実行します（データを残す場合、`-v` は付けません）。端末のDocker Desktop上での実動作は端末で確認してください。
+成功すると本体 `http://localhost:18081`、NMEAシミュレータ `http://localhost:8090` が利用できます。`.env` の `APP_TOKEN` で本体にログインします。スクリプトの試験では疑似データを送信・保存するため、検証用のDBで実行してください。M1/M2/M3/M4系MacとIntel MacではDocker Desktopの各CPU向けLinuxコンテナを使用します。終了時は `docker compose -f ais/compose.yaml down` と `docker compose down` を実行します（データを残す場合、`-v` は付けません）。端末のDocker Desktop上での実動作は端末で確認してください。
 
 1. 初回のみイメージのダウンロードとビルドを行います。インターネット接続が必要です。
 2. `http://localhost:18081` を開きます。
@@ -43,7 +43,7 @@ AWSではHTTPSを使用します。
 
 本体Webの公開ポートはホスト側18081番／コンテナ内80番です。80番はコンテナのネットワーク名前空間で非rootユーザーが待ち受けられるよう設定しています。
 
-### 本体・エミュレータ・SDRを一括起動
+### 本体・AIS・ADS-Bを一括起動
 
 macOS／Linux（WindowsではWSLのBashとDocker Desktop連携を使用）で、Dockerを起動してから実行します。
 
@@ -55,45 +55,54 @@ bash Loop-Back.sh
 
 既に取得済みなら、リポジトリ内で `git pull --ff-only` の後に `bash Loop-Back.sh` を実行します。
 AISとADS-Bをすべて一度に起動します。ADS-Bは [adsb/](adsb/README.md) にあります（`ADSB_ENABLE=0` でADS-Bを起動しません）。
-起動完了後に、各画面の管理トークン（`APP_TOKEN`、`SDR_TOKEN`、`SDR_TX_TOKEN`）を表示します。あとから確認するときは `bash scripts/show-tokens.sh` を実行します。表示したくない場合は `SHOW_TOKENS=0 bash Loop-Back.sh` とします。
+起動完了後に、各画面の管理トークン（`APP_TOKEN`、`AIS_RECEIVER_TOKEN`、`AIS_TX_TOKEN`）を表示します。あとから確認するときは `bash scripts/show-tokens.sh` を実行します。表示したくない場合は `SHOW_TOKENS=0 bash Loop-Back.sh` とします。
 ホストへのPython・Node.jsのインストールは不要です。初回はビルドに時間がかかります。
-本体（DBを含む）、NMEAエミュレータ、NMEA受信部、NMEA送信模擬部の4環境を起動し、起動完了を待ちます。
-不足する `.env`、`sdr/.env`、`sdr-tx/.env` だけを生成し、既存の秘密情報・保存データは保持します。再実行も可能です。
+本体（DBを含む）と、AIS・ADS-Bの2系統を起動し、起動完了を待ちます。2系統は同じ形にそろえてあります。
+
+| 役割 | AIS（`ais/`、Composeプロジェクト `enmea-ais`） | ADS-B（`adsb/`、Composeプロジェクト `enmea-adsb`） |
+|---|---|---|
+| シミュレータ | NMEAシミュレータ（サービス `simulator`） | ADS-Bシミュレータ（サービス `simulator`） |
+| 送信模擬部 | NMEA送信模擬部（サービス `tx`） | ADS-B送信模擬部（サービス `tx`） |
+| 受信部 | NMEA受信部（サービス `receiver`、`receiver-router`、`receiver-web`） | ADS-B受信部（サービス `receiver`） |
+
+NMEA受信部は、AIS-catcherを動かす `receiver`、転送と管理APIの `receiver-router`、管理画面の `receiver-web` の3コンテナです。受信部だけを動かすときは、AISは `docker compose -f ais/compose.yaml up -d --build --wait receiver-web`、ADS-Bは `docker compose -f adsb/compose.yaml up -d --build --wait --no-deps receiver` とします。
+不足する `.env` と `ais/.env` だけを生成し、既存の秘密情報・保存データは保持します。再実行も可能です。
+
+以前の構成（`emulator/`・`sdr-tx/`・`sdr/` とADS-Bの `eadsb2000`）で動かしていた場合も、`git pull` の後に `bash Loop-Back.sh` を実行するだけで移行できます。旧構成のコンテナを停止し、保存データ（ボリューム）はそのまま新しい構成で使います。`sdr/.env`・`sdr-tx/.env` のトークンとWebポートは `ais/.env` に引き継ぎます。
 
 | 環境 | 既定のWeb URL | ログイン用トークン |
 |---|---|---|
 | 本体 | http://localhost:18081 | `.env` の `APP_TOKEN` |
-| NMEAエミュレータ | http://localhost:8090 | 不要 |
+| NMEAシミュレータ | http://localhost:8090 | 不要 |
 | ADS-Bシミュレータ | http://localhost:8091 | 不要 |
-| NMEA受信部 | http://localhost:18082 | `sdr/.env` の `SDR_TOKEN` |
-| NMEA送信模擬部 | http://localhost:18083 | `sdr-tx/.env` の `SDR_TX_TOKEN` |
+| NMEA受信部 | http://localhost:18082 | `ais/.env` の `AIS_RECEIVER_TOKEN` |
+| NMEA送信模擬部 | http://localhost:18083 | `ais/.env` の `AIS_TX_TOKEN` |
 
-他のアプリが18082／18083を使っている場合は、`sdr/.env` の `SDR_WEB_PORT`、`sdr-tx/.env` の `SDR_TX_WEB_PORT` を空いている番号に変えて `bash Loop-Back.sh` を再実行します（例：`SDR_WEB_PORT=18092`、`SDR_TX_WEB_PORT=18093`）。起動完了時の表示も変更後の番号になります。
-本体のNMEA受信（TCP 10111）、NMEAエミュレータのWeb（8090）、ADS-BシミュレータのWeb（8091）、ADS-Bシミュレータの外部機体入力（30010）が他のアプリと重なる場合は、ルートの `.env` に `TCP_HOST_PORT`・`EMULATOR_WEB_PORT`・`ADSB_WEB_PORT`・`ADSB_EXTERNAL_PORT` を書いて再実行します（例：`TCP_HOST_PORT=10131`、`EMULATOR_WEB_PORT=18090`、`ADSB_WEB_PORT=18091`）。NMEA受信部・ADS-B受信部・エミュレータの送り先も自動で合わせます。外部機器から本体へ送る場合も変更後の番号を使います。
+他のアプリが18082／18083を使っている場合は、`ais/.env` の `AIS_RECEIVER_WEB_PORT`・`AIS_TX_WEB_PORT` を空いている番号に変えて `bash Loop-Back.sh` を再実行します（例：`AIS_RECEIVER_WEB_PORT=18092`、`AIS_TX_WEB_PORT=18093`）。起動完了時の表示も変更後の番号になります。
+本体のNMEA受信（TCP 10111）、NMEAシミュレータのWeb（8090）、ADS-BシミュレータのWeb（8091）、ADS-Bシミュレータの外部機体入力（30010）が他のアプリと重なる場合は、ルートの `.env` に `TCP_HOST_PORT`・`AIS_SIM_WEB_PORT`・`ADSB_SIM_WEB_PORT`・`ADSB_EXTERNAL_PORT` を書いて再実行します（例：`TCP_HOST_PORT=10131`、`AIS_SIM_WEB_PORT=18090`、`ADSB_SIM_WEB_PORT=18091`）。以前の名前 `EMULATOR_WEB_PORT`・`ADSB_WEB_PORT` もそのまま使えます。NMEA受信部・ADS-B受信部・NMEAシミュレータの送り先も自動で合わせます。外部機器から本体へ送る場合も変更後の番号を使います。
 
 起動後、次の経路を自動設定し、本体の受信、NMEA受信部の受信、変調を開始します。
 
-`NMEAエミュレータ → TCP:10113 → NMEA送信模擬部 → RTL-TCP:1235 → NMEA受信部 → TCP:10111 → 本体`
+`NMEAシミュレータ → TCP:10113 → NMEA送信模擬部 → RTL-TCP:1235 → NMEA受信部 → TCP:10111 → 本体`
 
-NMEAエミュレータのWeb画面でメッセージ送信を開始すると、この経路で本体に届きます。
+NMEAシミュレータのWeb画面でメッセージ送信を開始すると、この経路で本体に届きます。
 起動スクリプトは試験メッセージを生成・送信しません。送信模擬部の出力はソフトウェアI/Qです。
 各連接先は `host.docker.internal` を使用します。NMEA受信部の入力はRTL-TCP、288000サンプル/秒、PPM補正0、自動ゲインに設定します。
 変調は振幅0.65、雑音0、周波数ずれ0、CRC破損なしに設定します。
-エミュレータの出力先、NMEA受信部の入力・転送先、変調設定は保存され、一括起動のたびにこの経路へ設定し直します。
+NMEAシミュレータの出力先、NMEA受信部の入力・転送先、変調設定は保存され、一括起動のたびにこの経路へ設定し直します。
 その他の受信ログ設定や保存データ、秘密情報は保持します。
 NMEA受信部から本体へのTCP接続と、送信模擬部へのI/Q接続を確認できない場合、シェルは失敗として終了します。
 SDRデータの公開バインドを変更した場合は、コンテナから公開ポート1235、10113へ接続できる設定にしてください。
-SDR模擬試験の接続設定は [sdr-tx/README.md](sdr-tx/README.md) を参照してください。
-LinuxのUSB直結用 `sdr/compose.usb.yaml` はこのシェルでは適用しません。通常のネットワーク入力構成で起動します。
+SDR模擬試験の接続設定は [ais/tx/README.md](ais/tx/README.md) を参照してください。
+LinuxのUSB直結用 `ais/compose.usb.yaml` はこのシェルでは適用しません。通常のネットワーク入力構成で起動します。
 失敗時は処理中の環境を表示して終了し、それまでに起動したコンテナは保持します。
 該当ディレクトリで `docker compose logs --tail=100` を確認して原因を解消後、再実行してください。
 
 全環境を停止してコンテナを削除する場合（保存データは保持）:
 
 ```bash
-docker compose -f sdr-tx/compose.yaml --env-file sdr-tx/.env down
-docker compose -f sdr/compose.yaml --env-file sdr/.env down
-docker compose -f emulator/compose.yaml down
+docker compose -f adsb/compose.yaml down
+docker compose -f ais/compose.yaml down
 docker compose down
 ```
 
@@ -213,18 +222,19 @@ docker compose start app
 既存データのあるDBへ上書きするコマンドは含めていません。復元先は別の新規環境を使ってください。
 自動削除を無効にした場合は、空き容量を監視して定期的にバックアップしてください。
 
-## 6. 独立したTCPエミュレータで確認
+## 6. NMEAシミュレータ単体で確認
 
-本体を起動したまま、別のターミナルで次を実行します。エミュレータは別のComposeプロジェクト、別のネットワーク、別のイメージです。
+本体を起動したまま、別のターミナルで次を実行します。NMEAシミュレータはAIS系統のComposeプロジェクト（`ais/compose.yaml`、`enmea-ais`）の `simulator` サービスで、本体とは別のネットワーク、別のイメージです。
 
 ```bash
-docker compose -f emulator/compose.yaml up -d --build --wait
+python3 ais/setup.py   # 初回のみ。ais/.env を作成
+docker compose -f ais/compose.yaml up -d --build --wait simulator
 ```
 
 `http://localhost:8090` を開き、緯度・経度・速度・針路・AIS船舶数・送信間隔を指定して「送信開始」を選びます。
 送信先は `host.docker.internal:10111` です。Docker Desktopのホスト公開ポートを通って本体へTCP接続します。
 画面の「TCP接続中」を確認し、本体の `http://localhost:18081` にAISとGPSが表示されることを確認してください。
-エミュレータの画面は既定でホスト自身からしか開けません。別のホストへ接続する場合は、エミュレータ起動前に `NMEA_TARGET_HOST` と `NMEA_TARGET_PORT` を指定します。
+NMEAシミュレータの画面は既定でホスト自身からしか開けません。別のホストへ接続する場合は、起動前に `NMEA_TARGET_HOST` と `NMEA_TARGET_PORT` を指定します。
 
 端末のPythonで端末間の自動連接確認を実行できます。
 
@@ -235,7 +245,7 @@ python scripts/smoke_emulator.py
 停止：
 
 ```bash
-docker compose -f emulator/compose.yaml down
+docker compose -f ais/compose.yaml down
 ```
 
 ## 7. AWSへの配置
@@ -288,7 +298,7 @@ NMEA0183規格そのものの全文は同梱していません。利用ライブ
 
 AIS受信船舶は識別不明の汎用水上目標、自船のGPS位置は友軍の汎用水上シンボルで表示します。AISから敵味方を推定しません。監視対象は橙、アラートで選択した対象は黄の外枠で強調します。エミュレータはシミュレーション区分で描画し、航路点は従来の点表示です。汎用水上シンボルは両規格で同じ形になる場合があります。
 
-描画には MIT ライセンスの [milsymbol 3.0.3](https://github.com/spatialillusions/milsymbol/tree/v3.0.3) をバージョン固定で同梱します。地図・シンボルとも配備後の外部CDNアクセスは不要です。ライセンスは `/static/milsymbol-LICENSE.txt` で確認できます。変更の反映には本体・エミュレータのDockerイメージを再ビルドしてください。
+描画には MIT ライセンスの [milsymbol 3.0.3](https://github.com/spatialillusions/milsymbol/tree/v3.0.3) をバージョン固定で同梱します。地図・シンボルとも配備後の外部CDNアクセスは不要です。ライセンスは `/static/milsymbol-LICENSE.txt` で確認できます。変更の反映には本体・NMEAシミュレータのDockerイメージを再ビルドしてください。
 
 ### 受信シンボルの航跡詳細
 
@@ -302,11 +312,11 @@ UDP/TCP受信、ファイル解析、端末内SQLite保存、オフラインCesi
 
 ## SDRによるAIS受信
 
-[NMEA受信部のDocker構築・接続手順](sdr/README.md)。Mac / Windows / Linux対応の独立環境で、管理画面は `http://localhost:18082`、コンテナ内Webは80です。
+[NMEA受信部のDocker構築・接続手順](ais/receiver/README.md)。Mac / Windows / Linux対応の独立環境で、管理画面は `http://localhost:18082`、コンテナ内Webは80です。
 
 ## NMEA受信部の変調・復調試験
 
-[NMEA送信模擬部の構築・接続手順](sdr-tx/README.md)。既存エミュレータからのAISをGMSK変調し、I/QストリームまたはファイルでNMEA受信部を試験できます。管理画面は `http://localhost:18083` です。
+[NMEA送信模擬部の構築・接続手順](ais/tx/README.md)。NMEAシミュレータからのAISをGMSK変調し、I/QストリームまたはファイルでNMEA受信部を試験できます。管理画面は `http://localhost:18083` です。
 
 ## ADS-B（航空機）の受信・表示
 
@@ -321,7 +331,7 @@ $PADSB,86D3A1,JAL123,35.549400,139.779800,12500,420.0,287.0,-1472,3*hh
 - DBの `events` テーブルに `icao` 列を追加しました。既存のDBには起動時に列を自動で追加し、保存データはそのまま残ります。API `GET /api/events?icao=86D3A1`（大文字16進6桁）で絞り込めます。
 - 地図では航空機シンボル（MIL-STD-2525D／APP-6Dの航空）に「呼出符号 FL高度」を表示します。クリックすると、右側にICAO・高度・速度・航跡・昇降率を表示します。航跡はICAO単位でまとめます。
 - `bash Loop-Back.sh` はADS-B環境（`adsb/compose.yaml`）も起動します。
-- ADS-Bの既定経路は、シミュレータ → ADS-B用SDR送信模擬部（RTL-TCP 1236）→ ADS-B受信部 → `$PADSB` → 本体（TCP 10111）です。
+- ADS-Bの既定経路は、シミュレータ → ADS-B用ADS-B送信模擬部（RTL-TCP 1236）→ ADS-B受信部 → `$PADSB` → 本体（TCP 10111）です。
 
 ## 実機RTL-SDRで受信（Loop-Back.sh）
 
@@ -337,7 +347,7 @@ AIS_RTL_TCP=host.docker.internal:1234 ADSB_RTL_TCP=host.docker.internal:1237 bas
 - `AIS_RTL_TCP` を指定すると、NMEA受信部の入力を実機のrtl_tcp（1536 kS/s）にし、AIS送信模擬部の変調は開始しません。
 - `ADSB_RTL_TCP` を指定すると、ADS-Bは受信部だけを起動し、実機のI/Qを復調して `$PADSB` を本体へ送ります。
 - どちらか一方だけの指定もできます。ホストの1235／1236は送信模擬部が使うため、実機のrtl_tcpには別のポートを使います。`rtl_tcp -a 0.0.0.0` はLANに公開されるので、必要な範囲だけで使ってください。
-- LinuxでUSBをコンテナへ直結する場合は、[sdr/README.md](sdr/README.md) と [adsb/compose.usb.yaml](adsb/compose.usb.yaml) を参照してください。
+- LinuxでUSBをコンテナへ直結する場合は、[ais/receiver/README.md](ais/receiver/README.md) と [adsb/compose.usb.yaml](adsb/compose.usb.yaml) を参照してください。
 
 ## 受信部から複数の出力先へ送る（本体＋iPad等）
 

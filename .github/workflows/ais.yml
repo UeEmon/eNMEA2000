@@ -1,0 +1,41 @@
+name: AIS chain
+on:
+  push:
+    branches: [main, codex/**]
+    paths: ['Loop-Back.sh', 'scripts/setup.py', 'scripts/configure-sdr-chain.py', 'ais/**', '.github/workflows/ais.yml']
+  pull_request:
+    paths: ['Loop-Back.sh', 'scripts/setup.py', 'scripts/configure-sdr-chain.py', 'ais/**', '.github/workflows/ais.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  modulation:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Playwright has no Chromium build for ubuntu-latest (26.04) yet.
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install numpy==2.3.5
+      - run: python -m unittest discover -s ais/tx/tests -v
+      - run: bash Loop-Back.sh
+      - run: python ais/tx/roundtrip.py
+      - run: python ais/tx/smoke.py --launcher
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: npm ci --prefix browser-tests
+      - run: npx --prefix browser-tests playwright install --with-deps chromium
+      - run: node ais/tx/browser-smoke.cjs
+      - if: always()
+        run: docker compose -f ais/compose.yaml logs --tail=60
+      - if: always()
+        run: docker compose -f ais/compose.yaml down
+      - if: always()
+        run: docker compose -f adsb/compose.yaml down
+      - if: always()
+        run: docker compose down

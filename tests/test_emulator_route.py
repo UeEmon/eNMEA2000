@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'emulator'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ais'/'simulator'))
 from fastapi.testclient import TestClient
 from server import Config, Route, Simulator, Waypoint, app, navigation
 from app.parser import Decoder

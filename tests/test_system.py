@@ -277,7 +277,7 @@ def test_emulator_tcp_end_to_end(client):
     c,main,_=client;login(c)
     import sys
     from pathlib import Path
-    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'emulator'))
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ais'/'simulator'))
     from server import Simulator
     emulator=Simulator()
     emulator.config.interval=.2

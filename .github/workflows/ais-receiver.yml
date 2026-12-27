@@ -1,0 +1,42 @@
+name: AIS receiver
+on:
+  push:
+    branches: [main, codex/**]
+    paths: ['ais/receiver/**', 'ais/compose*.yaml', 'ais/setup.py', '.github/workflows/ais-receiver.yml']
+  pull_request:
+    paths: ['ais/receiver/**', 'ais/compose*.yaml', 'ais/setup.py', '.github/workflows/ais-receiver.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receiver:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Playwright has no Chromium build for ubuntu-latest (26.04) yet.
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s ais/receiver/tests -v
+      - run: python ais/setup.py
+      - run: docker compose -f ais/compose.yaml config --quiet
+      - run: docker compose -f ais/compose.yaml -f ais/compose.usb.yaml config --quiet
+      # Only the receiver side (receiver-web pulls in receiver-router and receiver).
+      - run: docker compose -f ais/compose.yaml up -d --build --wait receiver-web
+      - run: docker compose -f ais/compose.yaml exec -T receiver AIS-catcher -L
+      - run: python ais/receiver/smoke.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix browser-tests
+      - run: npx --prefix browser-tests playwright install --with-deps chromium
+      - run: node ais/receiver/browser-smoke.cjs
+      - if: always()
+        run: docker compose -f ais/compose.yaml logs --tail=60
+      - if: always()
+        run: docker compose -f ais/compose.yaml down

@@ -10,6 +10,9 @@ web/node_modules
 app/static/cesium
 *.zip
 
-sdr/.env
-sdr-tx/.env
-sdr-tx/*.cu8
+ais/.env
+ais/tx/*.cu8
+# Left behind by the layout before ais/ (untracked secrets)
+sdr/
+sdr-tx/
+emulator/

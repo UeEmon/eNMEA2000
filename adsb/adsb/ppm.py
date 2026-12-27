@@ -1,6 +1,6 @@
 """1090 MHz PPM baseband at 2 Msps: modulator and a minimal demodulator.
 
-Mirrors sdr-tx/modulator.py for AIS: produces CU8 I/Q (rtl_sdr / rtl_tcp
+Mirrors ais/tx/modulator.py for AIS: produces CU8 I/Q (rtl_sdr / rtl_tcp
 format) that dump1090/readsb can read, and a reference demodulator used by
 tests and the software loop-back path.
 """

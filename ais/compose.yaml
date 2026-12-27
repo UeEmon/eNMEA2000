@@ -1,0 +1,116 @@
+# AIS chain, the same shape as adsb/compose.yaml:
+#   simulator (NMEA, TCP 10113) -> tx (GMSK I/Q, rtl_tcp 1235) -> receiver (AIS-catcher) -> eNMEA2000 TCP 10111
+# Start eNMEA2000 first (bash Loop-Back.sh or docker compose up), then from the repository root:
+#   python3 ais/setup.py && docker compose -f ais/compose.yaml up -d --build --wait
+# Real RTL-SDR instead of the simulated chain: only the receiver side
+#   docker compose -f ais/compose.yaml up -d --build --wait receiver-web
+# and set the input in the NMEA受信部 web page (or AIS_RTL_TCP with Loop-Back.sh).
+name: enmea-ais
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+services:
+  # NMEAシミュレータ: AIS/GPS sentences from a settings page (no login: keep it on localhost)
+  simulator:
+    build:
+      context: ..
+      dockerfile: ais/simulator/Dockerfile
+    image: enmea-ais-simulator:local
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${AIS_SIM_WEB_BIND:-127.0.0.1}:${AIS_SIM_WEB_PORT:-${EMULATOR_WEB_PORT:-8090}}:8090/tcp"
+    environment:
+      NMEA_TARGET_HOST: ${NMEA_TARGET_HOST:-host.docker.internal}
+      NMEA_TARGET_PORT: ${NMEA_TARGET_PORT:-${TCP_HOST_PORT:-10111}}
+      NMEA_TARGET_PROTOCOL: ${NMEA_TARGET_PROTOCOL:-tcp}
+      NMEA_OUTPUT_FILE: /data/output.json
+    volumes:
+      - simulator-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    logging: *logging
+  # NMEA送信模擬部: AIS NMEA in (10113) -> GMSK I/Q out as rtl_tcp (1235). Software only, nothing is transmitted.
+  tx:
+    build:
+      context: ..
+      dockerfile: ais/tx/Dockerfile
+    image: enmea-ais-tx:local
+    init: true
+    restart: unless-stopped
+    environment:
+      SDR_TX_TOKEN: ${AIS_TX_TOKEN:?Run python3 ais/setup.py first}
+    ports:
+      - "${AIS_TX_WEB_BIND:-127.0.0.1}:${AIS_TX_WEB_PORT:-18083}:80"
+      - "${AIS_TX_DATA_BIND:-0.0.0.0}:10113:10113/tcp"
+      - "${AIS_TX_DATA_BIND:-0.0.0.0}:10113:10113/udp"
+      - "${AIS_TX_DATA_BIND:-0.0.0.0}:1235:1235/tcp"
+    volumes:
+      - tx-data:/data
+    logging: *logging
+  # NMEA受信部 (3 containers): receiver = AIS-catcher on the SDR input, receiver-router = forwarding and
+  # the authenticated API, receiver-web = the settings page.
+  receiver:
+    build:
+      context: receiver
+      target: receiver
+    image: enmea-ais-receiver:local
+    init: true
+    restart: unless-stopped
+    volumes:
+      - ./receiver/iq:/iq:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/health',timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging: *logging
+  receiver-router:
+    build:
+      context: receiver
+      target: router
+    image: enmea-ais-receiver-router:local
+    init: true
+    restart: unless-stopped
+    environment:
+      SDR_TOKEN: ${AIS_RECEIVER_TOKEN:?Run python3 ais/setup.py first}
+    volumes:
+      - receiver-data:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    depends_on:
+      receiver:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8002/health',timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging: *logging
+  receiver-web:
+    build:
+      context: receiver
+      target: web
+    image: enmea-ais-receiver-web:local
+    restart: unless-stopped
+    ports:
+      - "${AIS_RECEIVER_BIND:-127.0.0.1}:${AIS_RECEIVER_WEB_PORT:-18082}:80"
+    depends_on:
+      receiver-router:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/health]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging: *logging
+# Fixed names keep the data saved before the AIS stacks were merged (projects nmea-emulator, nmea-sdr-tx, nmea-sdr).
+volumes:
+  simulator-data:
+    name: nmea-emulator_emulator-settings
+  tx-data:
+    name: nmea-sdr-tx_tx-data
+  receiver-data:
+    name: nmea-sdr_sdr-data

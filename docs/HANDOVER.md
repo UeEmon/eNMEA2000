@@ -11,7 +11,7 @@
 
 1. GitHubリポジトリを取得し、本書とルートREADMEを読む。
 2. 試験用Docker環境で `bash Loop-Back.sh` を実行する。
-3. NMEAエミュレータからAIS Type 5と位置通報を送信し、SDR経由で本体の受信履歴・DB・地図へ反映されることを確認する。
+3. NMEAシミュレータからAIS Type 5と位置通報を送信し、SDR経由で本体の受信履歴・DB・地図へ反映されることを確認する。
 4. 既存環境を引き継ぐ場合は、秘密情報と永続ボリュームを別途受領し、変更前にバックアップする。
 5. 第9節の既知課題を確認し、Mac／Windows・iPad実機・物理SDR・AWSの未確認項目を実環境で検証する。
 
@@ -25,10 +25,12 @@ NMEA0183/AISをUDP・TCPでリアルタイム受信し、またはファイル�
 |---|---|---|
 | 本体Web | Python 3.12 / FastAPI / Uvicorn、NMEA・AIS解析、PostgreSQL、REST・WebSocket | `app/main.py`、`app/parser.py`、`app/store.py` |
 | 本体GIS | CesiumJS、Natural Earth II、航跡・監視・右側詳細 | `app/static/app.js`、`app/static/track-details.js` |
-| NMEAエミュレータ | 独立Web、GIS航路操作、GPS/AIS生成、TCP/UDP外部出力 | `emulator/server.py`、`emulator/ais_suite.py` |
-| NMEA送信模擬部 | NMEA AISをGMSK変調、RTL-TCP I/Q配信、CU8ファイル生成 | `sdr-tx/server.py`、`sdr-tx/modulator.py` |
-| NMEA受信部 | AIS-catcherによる復調、NMEA検証・ログ・TCP/UDP配信、管理Web | `sdr/engine.py`、`sdr/core.py`、`sdr/service.py` |
-| ADS-B（`adsb/`、旧eADS-B2000） | ADS-Bシミュレータ（複数機・Web 8091）、ADS-B送信模擬部（PPM I/Q 1236）、ADS-B受信部（`$PADSB`をTCP 10111へ） | `adsb/adsb/simulator.py`、`adsb/adsb/sdrtx.py`、`adsb/adsb/receiver.py` |
+| NMEAシミュレータ | 独立Web、GIS航路操作、GPS/AIS生成、TCP/UDP外部出力 | `ais/simulator/server.py`、`ais/simulator/ais_suite.py` |
+| NMEA送信模擬部 | NMEA AISをGMSK変調、RTL-TCP I/Q配信、CU8ファイル生成 | `ais/tx/server.py`、`ais/tx/modulator.py` |
+| NMEA受信部 | AIS-catcherによる復調、NMEA検証・ログ・TCP/UDP配信、管理Web | `ais/receiver/engine.py`、`ais/receiver/core.py`、`ais/receiver/service.py` |
+| ADS-Bシミュレータ | 複数機・Web 8091、AVR 30002 | `adsb/adsb/simulator.py`、`adsb/adsb/simweb.py` |
+| ADS-B送信模擬部 | AVRをPPM変調、RTL-TCP I/Q 1236 | `adsb/adsb/sdrtx.py`、`adsb/adsb/ppm.py` |
+| ADS-B受信部 | 1090ES復調、`$PADSB`をTCP 10111、AVRをTCP 10115へ | `adsb/adsb/receiver.py` |
 | iPad | Swift受信・解析・SQLite、SwiftUI、同梱CesiumをWKWebViewで描画 | `ipad/App/`、`ipad/Sources/` |
 | AWS配備 | ECR、EC2、ALB、EBS、Secrets Manager、CloudWatch、SSM | `aws/deploy.py`、`aws/cloudformation.json`、`aws/bootstrap.sh` |
 
@@ -36,7 +38,7 @@ NMEA0183/AISをUDP・TCPでリアルタイム受信し、またはファイル�
 
 ```mermaid
 flowchart TD
- E["NMEAエミュレータ"] -->|TCP 10113| T["NMEA送信模擬部"]
+ E["NMEAシミュレータ"] -->|TCP 10113| T["NMEA送信模擬部"]
  T -->|RTL-TCP I/Q 1235| R["NMEA受信部 / AIS-catcher"]
  R -->|TCP 10111| A["本体Web"]
  A --> D["PostgreSQL"]
@@ -53,13 +55,15 @@ flowchart TD
 
 外部への出力は本体に統一しています。本体は受信した形式のまま、NMEAをTCP 10120・UDP・`/api/export/nmea`、ADS-BのAVRフレームをTCP 10121で出します（不正な行・CRC不正のフレームは出さない。既定は端末内のみ）。詳細は [READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力) を参照してください。
 
-5つのComposeプロジェクト（本体、エミュレータ、NMEA受信部、NMEA送信模擬部、ADS-B）は独立しています。連接は共有Dockerネットワークではなく `host.docker.internal` とホスト公開ポートを通ります。NMEA受信部内部の `ais-receiver → nmea-router` は内部UDP 10112で接続します。
+Composeプロジェクトは本体（ルート）、AIS（`ais/compose.yaml`、`enmea-ais`）、ADS-B（`adsb/compose.yaml`、`enmea-adsb`）の3つです。AISとADS-Bは同じ形にそろえてあり、どちらもサービス `simulator`（シミュレータ）・`tx`（送信模擬部）・`receiver`（受信部）を持ちます。NMEA受信部だけは、AIS-catcherの `receiver`、転送と管理APIの `receiver-router`、管理画面の `receiver-web` の3コンテナで、`receiver → receiver-router` は内部UDP 10112で接続します。系統から本体への接続は `host.docker.internal` とホスト公開ポートを通ります。AIS系統内の連接（シミュレータ → 送信模擬部 → 受信部）も、外部の実機と同じ扱いにするため `host.docker.internal` を使います。ADS-B系統内はサービス名（`simulator:30002`、`tx:1236`）で接続します。
+
+2026年12月に、旧構成の `emulator/`（`nmea-emulator`）・`sdr-tx/`（`nmea-sdr-tx`）・`sdr/`（`nmea-sdr`）を `ais/` の1プロジェクトに、ADS-Bのプロジェクト名 `eadsb2000` を `enmea-adsb` に変えました。保存データのボリューム名は旧名のまま固定しているので、`Loop-Back.sh` を再実行すると旧コンテナを止めて同じデータを使い続けます。
 
 **NMEA送信模擬部はソフトウェアI/Qを出力し、RF送信機・アンテナへ出力しません。** GPSセンテンスはAIS変調対象ではありません。AIVDOを変調した場合も復調後は他船AIVDMになるため、自己位置の試験には直接NMEA入力を使います。
 
 ### 実受信・iPadへの経路
 
-物理SDR → ホストまたは外部受信端末のRTL-TCP／SpyServer → NMEA受信部 → 本体またはiPadのLAN IP、という構成です。Mac／WindowsのDocker Desktopでは通常の構成でUSBを直接受信コンテナへ渡さず、ネットワーク入力を使用します。LinuxのUSB直結は `sdr/compose.usb.yaml` を追加します。
+物理SDR → ホストまたは外部受信端末のRTL-TCP／SpyServer → NMEA受信部 → 本体またはiPadのLAN IP、という構成です。Mac／WindowsのDocker Desktopでは通常の構成でUSBを直接受信コンテナへ渡さず、ネットワーク入力を使用します。LinuxのUSB直結は `ais/compose.usb.yaml` を追加します。
 
 ## 3. 実装済みの機能と境界
 
@@ -72,7 +76,7 @@ flowchart TD
 | シンボル | MIL-STD-2525D / APP-6D切替 | 表示用途。全面的な規格適合認証を示すものではない |
 | 監視 | MMSI/IMOの別テーブル管理、編集・削除、重複時の更新/取消、受信アラート、GIS登録・中央選択 | 通知間隔は対象ごとに60秒。位置未受信なら中央表示できない |
 | 履歴削除 | 件数・確認文字列を照合して受信履歴等を削除 | 監視リストと元ファイルは保持、削除後は受信停止 |
-| エミュレータ | Type別UI、Type5項目入力、GIS操作、全タイプ42シナリオ、同心円配置・自動周回、外部出力 | すべての通報が位置を持つわけではない |
+| NMEAシミュレータ | Type別UI、Type5項目入力、GIS操作、全タイプ42シナリオ、同心円配置・自動周回、外部出力 | すべての通報が位置を持つわけではない |
 | iPad自己位置 | AIVDO・有効GPS、船舶/航空機選択、自己位置中心オン/オフ、他目標の方位・NM距離 | NMEAを位置源とする。端末GPSセンサーは使用しない |
 | SDR | A/B同時復調、ログ、複数TCP/UDP宛先、I/Qファイル処理、変調模擬 | 実機互換性・電波性能は現地検証が必要 |
 
@@ -104,33 +108,33 @@ bash Loop-Back.sh
 | 用途 | ホスト側の既定値 | コンテナ側 | 認証 |
 |---|---|---|---|
 | 本体Web | 127.0.0.1:18081/TCP | 80 | `.env` の `APP_TOKEN` |
-| NMEAエミュレータWeb | 127.0.0.1:8090/TCP | 8090 | ログイントークンなし |
-| NMEA受信部管理Web | 127.0.0.1:18082/TCP（`SDR_WEB_PORT`） | 80 | `sdr/.env` の `SDR_TOKEN` |
-| NMEA送信模擬部管理Web | 127.0.0.1:18083/TCP（`SDR_TX_WEB_PORT`） | 80 | `sdr-tx/.env` の `SDR_TX_TOKEN` |
+| NMEAシミュレータWeb | 127.0.0.1:8090/TCP | 8090 | ログイントークンなし |
+| NMEA受信部管理Web | 127.0.0.1:18082/TCP（`AIS_RECEIVER_WEB_PORT`） | 80 | `ais/.env` の `AIS_RECEIVER_TOKEN` |
+| NMEA送信模擬部管理Web | 127.0.0.1:18083/TCP（`AIS_TX_WEB_PORT`） | 80 | `ais/.env` の `AIS_TX_TOKEN` |
 | 本体NMEA入力 | 0.0.0.0:10110/UDP、10111/TCP | 同番号 | トークン認証なし、CIDR制限あり |
 | 変調用NMEA入力 | 0.0.0.0:10113/TCP・UDP | 10113 | データポート認証なし |
 | 模擬I/Q出力 | 0.0.0.0:1235/TCP | 1235 | データポート認証なし、受信接続1台 |
 
-8080／8888は使用しません。本体・SDR Webの内部80は維持しています。既存NMEAエミュレータだけは内部も8090です。iPad内地図配信はループバックの自動割当ポートです。
+8080／8888は使用しません。本体・SDR Webの内部80は維持しています。既存NMEAシミュレータだけは内部も8090です。iPad内地図配信はループバックの自動割当ポートです。
 
 ### Loop-Back.shの動作
 
 1. Docker稼働・Composeを確認。
-2. 不足する `.env`、`sdr/.env`、`sdr-tx/.env` をDocker内Pythonで作成。既存秘密情報は上書きしない。
-3. 全Compose設定を検証後、本体 → NMEAエミュレータ → NMEA受信部 → NMEA送信模擬部の順で起動完了を待つ。
+2. 不足する `.env`、`ais/.env` をDocker内Pythonで作成。既存秘密情報は上書きしない（旧 `sdr/.env`・`sdr-tx/.env` があればトークンとWebポートを引き継ぐ）。
+3. 全Compose設定を検証し、旧構成のプロジェクト（`nmea-emulator`・`nmea-sdr-tx`・`nmea-sdr`・`eadsb2000`）が残っていればボリュームを残して停止。本体 → AIS系統の順で起動完了を待つ。
 4. 各コンテナ内から `scripts/configure-sdr-chain.py` を標準入力で実行し、管理APIを呼び出す。
-5. 本体の受信を開始。エミュレータをTCP `host.docker.internal:10113` へ設定。
+5. 本体の受信を開始。NMEAシミュレータをTCP `host.docker.internal:10113` へ設定。
 6. SDR入力をRTL-TCP `host.docker.internal:1235`、288000 samples/s、PPM 0、自動ゲインへ設定。転送先をTCP `host.docker.internal:10111` の1宛先へ設定。
 7. 変調を振幅0.65、雑音0、周波数ずれ0、CRC破損なしへ設定。本体とのTCP接続とI/Q接続を確認後に変調を開始。
-8. URLを表示。試験メッセージの送信は利用者がNMEAエミュレータ画面で開始する。
+8. ADS-B系統を起動し、URLを表示。試験メッセージの送信は利用者がNMEAシミュレータ画面で開始する。
 
-**再実行のたびに連接設定をこの試験経路へ戻します。** 物理SDR、別宛先、故障注入の設定を使う場合は、起動後に変更するか個別Compose起動を使ってください。エミュレータ出力先の設定変更では既存送信・自動周回が停止します。ログ設定・DB・秘密情報は保持します。失敗時は途中まで起動したコンテナも保持します。
+**再実行のたびに連接設定をこの試験経路へ戻します。** 物理SDR、別宛先、故障注入の設定を使う場合は、起動後に変更するか個別Compose起動を使ってください。NMEAシミュレータ出力先の設定変更では既存送信・自動周回が停止します。ログ設定・DB・秘密情報は保持します。失敗時は途中まで起動したコンテナも保持します。
 
 単なるコンテナ再起動では受信部・変調の開始状態は復元されません。自動連接には再度 `Loop-Back.sh`、または画面で受信→変調の開始操作を行います。
 
 ### 初回受入確認
 
-NMEAエミュレータ（http://localhost:8090）でType 5を送り、本体の受信一覧と解析詳細でIMO・船名を確認します。次に位置を持つType 1等を送り、地図を確認します。Type 5単独には位置がありません。NMEA受信部・送信模擬部の画面の接続状態、処理件数、エラー・破棄件数も確認します。
+NMEAシミュレータ（http://localhost:8090）でType 5を送り、本体の受信一覧と解析詳細でIMO・船名を確認します。次に位置を持つType 1等を送り、地図を確認します。Type 5単独には位置がありません。NMEA受信部・送信模擬部の画面の接続状態、処理件数、エラー・破棄件数も確認します。
 
 GPS・iPad自己位置を確認する場合は直接TCP/UDPで本体／iPadへ送信します。iPadにはMacのlocalhostではなく、アプリ設定に表示されたiPadのLAN IPを指定します。
 
@@ -139,9 +143,8 @@ GPS・iPad自己位置を確認する場合は直接TCP/UDPで本体／iPadへ�
 リポジトリのルートで実行します。通常の `down` は名前付きボリュームを残します。
 
 ```bash
-docker compose --env-file sdr-tx/.env -f sdr-tx/compose.yaml down
-docker compose --env-file sdr/.env -f sdr/compose.yaml down
-docker compose -f emulator/compose.yaml down
+docker compose -f adsb/compose.yaml down
+docker compose -f ais/compose.yaml down
 docker compose down
 ```
 
@@ -170,13 +173,14 @@ CI成果物はシミュレータ用 `.app` で、実機へ直接導入できるI
 | 保存場所 | 内容 | 引き継ぎ方法 |
 |---|---|---|
 | `.env` | 本体トークン、DBパスワード、公開バインド等 | 秘密情報として別途受領、Gitに含めない |
-| `sdr/.env`、`sdr-tx/.env` | 管理トークン・Web／データバインド | 同上 |
+| `ais/.env` | NMEA受信部・NMEA送信模擬部の管理トークン、Web／データバインド | 同上 |
 | 本体 `postgres-data` | events、jobs、watch_vessels、ais_identities、watch_alerts | pg_dump／pg_restore |
 | 本体 `raw-data` | 取り込んだ元ファイル | tarバックアップ |
-| エミュレータ `emulator-settings` | `/data/output.json` の出力先 | ボリューム保全または設定記録 |
-| SDR `sdr-data` | 受信設定、ローテーションNMEAログ | ボリューム保全、画面ログ出力 |
-| NMEA送信模擬部 `tx-data` | 変調設定、生成I/Q | ボリューム保全、I/Qダウンロード |
-| `sdr/iq/` | 受信試験用I/Qファイル | ホスト側ディレクトリを別途保存 |
+| NMEAシミュレータ `nmea-emulator_emulator-settings` | `/data/output.json` の出力先 | ボリューム保全または設定記録 |
+| NMEA受信部 `nmea-sdr_sdr-data` | 受信設定、ローテーションNMEAログ | ボリューム保全、画面ログ出力 |
+| NMEA送信模擬部 `nmea-sdr-tx_tx-data` | 変調設定、生成I/Q | ボリューム保全、I/Qダウンロード |
+| ADS-Bシミュレータ `eadsb2000_sim-data` | 機体の諸元 | ボリューム保全 |
+| `ais/receiver/iq/` | 受信試験用I/Qファイル | ホスト側ディレクトリを別途保存 |
 | iPad SQLite | 受信・監視・自己位置等 | アプリのログ書き出し。完全DB復元手順は未整備 |
 
 ボリューム名はComposeプロジェクト名の接頭辞付きになります。Webのシンボル表示設定はブラウザの接続先ごとに保存されるため、DB移行だけで全表示設定が移るとは限りません。
@@ -189,20 +193,20 @@ CI成果物はシミュレータ用 `.app` で、実機へ直接導入できるI
 | 監視管理・通知・選択位置 | `/api/watchlist`、`/api/watch-alerts`、`/api/vessels/{mmsi}/position` |
 | 履歴削除 | `DELETE /api/data`、確認文字列とexpected_total必須 |
 | 保存期間・自動削除 | `GET`/`PUT /api/retention`、初期値24時間・自動削除有効 |
-| エミュレータ出力・AIS送信 | `/api/output`、`/api/ais/send` |
+| NMEAシミュレータ出力・AIS送信 | `/api/output`、`/api/ais/send` |
 | NMEA受信部・送信模擬部管理 | `/api/config`、`/api/status`、`/api/start`、`/api/stop` |
 
-本体はログイン後の署名Cookieを使用します。SDR APIはそれぞれ `X-SDR-Token`／`X-SDR-TX-Token` を使います。APIの詳細は実装を参照してください。NMEAエミュレータは標準localhost公開で、ログインを実装していません。
+本体はログイン後の署名Cookieを使用します。SDR APIはそれぞれ `X-SDR-Token`／`X-SDR-TX-Token` を使います。APIの詳細は実装を参照してください。NMEAシミュレータは標準localhost公開で、ログインを実装していません。
 
 ### バックアップと復元
 
-エミュレータ送信・受信・ファイル解析を止めてから、本体バックアップを実行します。
+NMEAシミュレータの送信・受信・ファイル解析を止めてから、本体バックアップを実行します。
 
 ```bash
 bash scripts/backup.sh
 ```
 
-DBと元ファイルのバックアップを作りますが、SDR・エミュレータのボリュームと秘密情報は含みません。それらは別途保全します。復元は新規の空DB環境で実施し、[READMEのバックアップ手順](../README.md#5-起動停止保存)に従います。稼働中バックアップではDBと元ファイルの時点が一致しない場合があります。
+DBと元ファイルのバックアップを作りますが、AIS・ADS-B系統のボリュームと秘密情報は含みません。それらは別途保全します。復元は新規の空DB環境で実施し、[READMEのバックアップ手順](../README.md#5-起動停止保存)に従います。稼働中バックアップではDBと元ファイルの時点が一致しない場合があります。
 
 `docker compose down -v` はデータを消します。引き継ぎ・更新・パスワード修復には使用しません。画面の受信履歴削除も復元不能なので、必要な履歴を先に出力してください。
 
@@ -232,18 +236,18 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 cfn-lint aws/cloudformation.json
 bash -n Loop-Back.sh start.sh aws/bootstrap.sh scripts/backup.sh
-python -m unittest discover -s sdr/tests -v
-python -m unittest discover -s sdr-tx/tests -v
+python -m unittest discover -s ais/receiver/tests -v
+python -m unittest discover -s ais/tx/tests -v
 ```
 
 稼働中4環境の試験は専用試験DBで実行します。下記smokeは試験データを本体に保存し、受信・変調の停止や設定変更を伴います。通常運用DBで実行しないでください。
 
 ```bash
 docker compose exec -T app python scripts/smoke.py
-python3 sdr-tx/smoke.py --launcher
+python3 ais/tx/smoke.py --launcher
 ```
 
-`--launcher` はLoop-Back.shで経路と開始状態を設定した直後に使用します。smoke終了時はNMEA受信部の受信と変調が停止するため、再利用時はシェルを再実行します。`sdr/smoke.py` は本体と同じ10110／10111を試験用に使うので、本体を停止した別環境で実行します。
+`--launcher` はLoop-Back.shで経路と開始状態を設定した直後に使用します。smoke終了時はNMEA受信部の受信と変調が停止するため、再利用時はシェルを再実行します。`ais/receiver/smoke.py` は本体と同じ10110／10111を試験用に使うので、本体を停止した別環境で実行します。
 
 ブラウザ試験は `browser-tests/` のnpm依存とPlaywright Chromiumが必要です。実行順・セットアップはCI定義を基準にしてください。iPadは `swift test --package-path ipad` と `ipad/tools/map-smoke.cjs`、シミュレータビルドで確認します。
 
@@ -315,18 +319,18 @@ bash Loop-Back.sh
 
 | 観測 | 確認箇所 |
 |---|---|
-| シェルがSDR連接設定で失敗 | 各管理API、SDR_TOKEN、データポートのバインド、ホストファイアウォール、host.docker.internal到達性 |
+| シェルがSDR連接設定で失敗 | 各管理API、AIS_RECEIVER_TOKEN、データポートのバインド、ホストファイアウォール、host.docker.internal到達性 |
 | I/Q接続がない | 1235/TCP、送信模擬部起動、受信開始、RTL-TCP選択と288000 Hz |
-| 変調件数が増えない | エミュレータ送信開始、出力先10113、AISセンテンスか、変調開始状態 |
+| 変調件数が増えない | NMEAシミュレータの送信開始、出力先10113、AISセンテンスか、変調開始状態 |
 | 復調するが本体に届かない | 受信部の転送先10111、TCP接続状態、本体受信オン、CIDR制限 |
 | Type5が一覧にあるがGISにない | Type5に位置はない。同じMMSIの位置通報を送信する |
 | 一部Typeが復調しない | 第7節の4つの既知棄却を確認。分割タイムアウト・破棄数も見る |
-| 設定変更後に止まる | 保存操作が受信・変調・エミュレータ送信を止める仕様を確認し、必要な開始操作を行う |
+| 設定変更後に止まる | 保存操作が受信・変調・NMEAシミュレータ送信を止める仕様を確認し、必要な開始操作を行う |
 
 ```bash
-docker compose -f emulator/compose.yaml logs --tail=100
-docker compose --env-file sdr/.env -f sdr/compose.yaml logs --tail=100
-docker compose --env-file sdr-tx/.env -f sdr-tx/compose.yaml logs --tail=100
+docker compose -f ais/compose.yaml logs --tail=100
+docker compose -f ais/compose.yaml logs --tail=100
+docker compose -f ais/compose.yaml logs --tail=100
 ```
 
 ### 優先して引き継ぐ作業
@@ -364,9 +368,9 @@ AIS-catcherはGPL-3.0で、固定ソースとライセンスを受信イメー�
 ### 関連文書
 
 - [ルートREADME](../README.md)：Web版・導入・バックアップ・機能
-- [NMEAエミュレータ](../emulator/README.md)
-- [NMEA受信部](../sdr/README.md)
-- [NMEA送信模擬部](../sdr-tx/README.md)
+- [NMEAシミュレータ](../ais/simulator/README.md)
+- [NMEA受信部](../ais/receiver/README.md)
+- [NMEA送信模擬部](../ais/tx/README.md)
 - [iPadアプリ](../ipad/README.md)
 - [AWS配備](../aws/README.md)
 - [従来の検証記録](../VERIFICATION.md)
