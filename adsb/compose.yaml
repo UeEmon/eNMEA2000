@@ -24,7 +24,11 @@ services:
       # ADS-B simulator settings page (no login, like the NMEA emulator: keep it on localhost)
       - "${ADSB_BIND:-127.0.0.1}:${ADSB_SIM_WEB_PORT:-${ADSB_WEB_PORT:-8091}}:8091/tcp"
       # $PADSB aircraft from other programs, e.g. KAI-ORCAS (docs/ADSB_DESIGN.md 6.3)
-      - "${ADSB_BIND:-127.0.0.1}:${ADSB_EXTERNAL_PORT:-30010}:30010/tcp"
+      # ADSB_EXTERNAL_BIND opens only this port to the LAN (e.g. for SIN-ORCAS on another host);
+      # ADSB_EXTERNAL_ALLOW_CIDRS then limits who may send.
+      - "${ADSB_EXTERNAL_BIND:-${ADSB_BIND:-127.0.0.1}}:${ADSB_EXTERNAL_PORT:-30010}:30010/tcp"
+    environment:
+      ADSB_EXTERNAL_ALLOW_CIDRS: ${ADSB_EXTERNAL_ALLOW_CIDRS:-}
     volumes:
       - sim-data:/data
     healthcheck:

@@ -49,4 +49,15 @@ class Tests(unittest.TestCase):
             for frame in frames:state.ingest(frame,a)
             self.assertEqual(state.queue.qsize(),1);state.stop();self.assertEqual(state.queue.qsize(),0)
 
+    def test_modulation_that_was_on_stays_on_after_a_restart(self):
+        import importlib.util,tempfile
+        spec=importlib.util.spec_from_file_location('sdr_tx_service',Path(__file__).resolve().parents[1]/'server.py')
+        service=importlib.util.module_from_spec(spec);spec.loader.exec_module(service)
+        with tempfile.TemporaryDirectory() as td:
+            service.DATA=Path(td);self.assertFalse(service.State().enabled)
+            state=service.State()
+            with state.lock:state.enabled=True;state.remember()
+            self.assertTrue(service.State().enabled)
+            state.stop();self.assertFalse(service.State().enabled)
+
 if __name__=='__main__':unittest.main()

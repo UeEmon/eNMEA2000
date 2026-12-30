@@ -78,3 +78,27 @@ def test_the_port_skips_bad_lines_and_keeps_the_connection():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_senders_outside_the_allowed_networks_are_closed():
+    sim = empty()
+    server = external.serve(sim, 0, '127.0.0.1', allow=external.allowed_networks('192.0.2.0/24'))
+    try:
+        with socket.create_connection(server.server_address, 5) as s:
+            s.sendall((padsb() + '\n').encode())
+            s.settimeout(5)
+            try:
+                assert s.recv(1) == b''
+            except ConnectionResetError:
+                pass
+        assert not sim.snapshot()['external']
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize('address, text, expected', [
+    ('10.0.0.5', '', True), ('10.0.0.5', '10.0.0.0/24', True), ('10.0.1.5', '10.0.0.0/24, 192.0.2.1', False),
+    ('192.0.2.1', '10.0.0.0/24, 192.0.2.1', True), ('::ffff:10.0.0.5', '10.0.0.0/24', True), ('bad', '10.0.0.0/8', False)])
+def test_allowed_networks(address, text, expected):
+    assert external.is_allowed(address, external.allowed_networks(text)) is expected

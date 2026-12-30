@@ -1,0 +1,87 @@
+# 実運用構成（常設のLinux機）
+
+常設のLinux機（Docker Engine）でeNMEA2000を実運用するための起動構成と、自動復旧の仕組みです。
+試験用の `Loop-Back.sh` とは別に使います。検討の経緯は「eNMEA2000 実運用化に向けた検討事項」を参照してください。
+
+## 構成
+
+| Composeプロジェクト | 中身 | 役割 |
+|---|---|---|
+| `nmea-observatory`（ルートの `compose.yaml`） | 本体 `app`、`db` | 受信部（各設置場所）からの受信、保存、画面、SIN-ORCAS等への出力 |
+| `enmea-adsb`（`adsb/compose.yaml` ＋ `deploy/compose.adsb.yaml`） | ADS-Bシミュレータ・送信模擬部・受信部 | SIN-ORCASが送るA/C（TCP 30010）を本体へ届ける模擬経路。シミュレータ自身の試験機は0機 |
+| `enmea-ops`（`deploy/compose.yaml`） | 監視役 `watchdog` | 応答しないコンテナの自動再起動と記録 |
+
+AISの試験系（NMEAシミュレータ・NMEA送信模擬部、`enmea-ais`）は起動しません。動いていれば停止します（保存データは残ります）。
+実際の無線機は各設置場所の受信部から、ネットワーク経由で本体の UDP 10110／TCP 10111 へ送ります。
+
+## 初回の準備
+
+1. Docker Engine と Docker Compose プラグインを入れ、`docker` が起動時に立ち上がるようにします（`systemctl enable docker`）。
+2. リポジトリを置きます（例：`/opt/eNMEA2000`）。
+3. `deploy/production.env.example` を見て、必要な行をルートの `.env` に書きます。`.env` が無ければ初回の起動で作られるので、
+   一度起動してから追記して再実行しても構いません。
+   - `UDP_ALLOW_CIDRS`：受信部（VPNのアドレス等）だけを許可します。**空のままだと起動しません**（`ALLOW_OPEN_INPUT=1` で回避）。
+   - `RAW_OUT_BIND`・`RAW_OUT_ALLOW_CIDRS`：TCP 10120（受信原文）・10121（ADS-B AVR）をSIN-ORCASのホストだけに出します。
+   - `ADSB_EXTERNAL_BIND`・`ADSB_EXTERNAL_ALLOW_CIDRS`：SIN-ORCASからのA/C（TCP 30010）を受けます。
+   - `RETENTION_HOURS=72`：受信履歴の保存期間（3日）。指定が無くてもこの構成では72時間が初期値です。
+     画面の「保存期間設定」で一度保存した値がある場合は、そちらが優先されます。
+4. 起動します。
+
+```bash
+bash deploy/production.sh            # 起動（再実行しても保存データ・秘密情報は保持）
+bash deploy/production.sh status     # 状態と監視役の記録
+bash deploy/production.sh stop       # 停止（コンテナ・保存データは保持）
+```
+
+5. 起動時に自動で立ち上がるようにします。
+
+```bash
+sudo bash deploy/install-systemd.sh
+```
+
+## 自動復旧
+
+落ち方ごとに次の仕組みで戻ります。
+
+| 落ち方 | 戻り方 |
+|---|---|
+| コンテナのプロセスが終了した | Dockerの `restart: unless-stopped` が再起動 |
+| コンテナは動いているが応答しない（unhealthy） | 監視役が再起動。2回目以降は間隔を倍ずつ延ばし（既定60秒・120秒…）、1時間に3回で止めて「自動再起動停止中」として記録・通知。正常に戻れば監視を再開 |
+| 受信部のコンテナが再起動した | 受信部が「受信開始」の状態を覚えていて、10秒以内に受信を再開（AIS・ADS-Bとも） |
+| ホストの再起動・停電からの復帰 | Dockerが各コンテナを起動し、systemd の `enmea2000.service` が設定を当て直す |
+| 本体への接続が切れた | 受信部・SIN-ORCASが自動で再接続 |
+
+監視役は eNMEA2000 の3つのComposeプロジェクトだけを見ます。同じホストの他のアプリ（SIN-ORCAS等）には触りません。
+DockerのソケットをRW で使うため、状態API（`/status`）は `127.0.0.1:8099` だけで待ち受けます。
+
+| 設定（`.env`） | 既定 | 内容 |
+|---|---|---|
+| `WATCHDOG_INTERVAL` | 10 | 確認の間隔（秒） |
+| `WATCHDOG_MAX_RESTARTS` | 3 | `WATCHDOG_WINDOW` 秒のうちに再起動する上限 |
+| `WATCHDOG_WINDOW` | 3600 | 上の回数を数える時間（秒） |
+| `WATCHDOG_BACKOFF` | 60 | 2回目の再起動までの秒数（以後倍ずつ） |
+| `WATCHDOG_NOTIFY_URL` | なし | 再起動・停止・回復を `{"text": "..."}` でPOSTするWebhook（Slack互換） |
+
+記録は `enmea-ops_watchdog-data` ボリュームの `events.jsonl` に残り、監視役が再起動しても消えません。
+
+### ホスト側で設定しておくこと
+
+アプリの外側の復旧は、ホストの設定で行います。
+
+- **停電からの自動起動**：BIOS/UEFIの「AC電源復帰時に電源ON（Restore on AC Power Loss: Power On）」を有効にします。
+- **ハードウェアウォッチドッグ**：OSごと固まったときに再起動させます。`/etc/systemd/system.conf` に `RuntimeWatchdogSec=30s` を書き、
+  `sudo systemctl daemon-reexec` を実行します（ウォッチドッグを持つ機種のみ。`ls /dev/watchdog` で確認）。
+- **時刻同期**：`timedatectl` で `System clock synchronized: yes` を確認します。受信時刻はこのホストの時計で記録されます。
+- **UPS**：停電時に安全に止める場合は、UPSの管理ソフト（NUT等）から `systemctl stop enmea2000` を呼びます。
+
+## 障害試験（受け入れ時に一度行う）
+
+| 試験 | 操作 | 期待する結果 |
+|---|---|---|
+| プロセス終了 | `docker kill nmea-observatory-app-1` | 数秒で再起動し、受信が続く |
+| 応答なし | `python3 deploy/smoke.py`（受信部のプロセスをSIGSTOPで止める） | 約1分でunhealthy→監視役が再起動、`status` に記録 |
+| 受信部の再起動 | `docker restart enmea-adsb-receiver-1` | 10秒程度で受信再開、A/Cが地図に戻る |
+| ホスト再起動 | `sudo reboot` | 起動後に全コンテナが healthy、受信再開 |
+
+`python3 deploy/smoke.py` は、SIN-ORCAS相当のA/Cが本体の出力に届くこと、応答しないコンテナの自動再起動、受信部の再起動後の受信再開を続けて確かめます。
+`docker pause` で一時停止したコンテナは、運用者が意図して止めたものとして監視役は再起動しません（ヘルスチェックも止まるため）。

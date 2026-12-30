@@ -24,14 +24,19 @@ class State:
         DATA.mkdir(parents=True,exist_ok=True);path=DATA/'settings.json'
         self.config=settings(json.loads(path.read_text()) if path.exists() else {})
         self.lock=threading.RLock();self.client_lock=threading.Lock();self.queue=queue.Queue(256)
-        self.enabled=False;self.client=None;self.epoch=0;self.rate=RATE
+        self.client=None;self.epoch=0;self.rate=RATE
+        # Modulation that was on before a restart stays on (container restart by the watchdog, host reboot).
+        try:self.enabled=bool(json.loads((DATA/'running.json').read_text())['running'])
+        except (OSError,ValueError,KeyError,TypeError):self.enabled=False
         self.counts=collections.Counter();self.error='';self.last_nmea=None
     def clear(self):
         while True:
             try:self.queue.get_nowait();self.counts['dropped']+=1
             except queue.Empty:break
+    def remember(self):
+        temp=DATA/'running.tmp';temp.write_text(json.dumps({'running':self.enabled}));temp.replace(DATA/'running.json')
     def stop(self):
-        with self.lock:self.enabled=False;self.epoch+=1;self.clear()
+        with self.lock:self.enabled=False;self.epoch+=1;self.clear();self.remember()
     def ingest(self,raw,assembler):
         with self.lock:
             if getattr(assembler,'epoch',None)!=self.epoch:
@@ -172,7 +177,7 @@ class Web(BaseHTTPRequestHandler):
                         temp=DATA/'settings.tmp';temp.write_text(json.dumps(config));temp.replace(DATA/'settings.json');state.config=config
                 return self.reply(200,state.config)
             if path=='/api/start' and post:
-                with state.lock:state.clear();state.enabled=True;state.epoch+=1
+                with state.lock:state.clear();state.enabled=True;state.epoch+=1;state.remember()
                 return self.reply(200,state.status())
             if path=='/api/stop' and post:state.stop();return self.reply(200,state.status())
             if path=='/api/scenarios' and not post:return self.reply(200,[s.public() for s in SCENARIOS])

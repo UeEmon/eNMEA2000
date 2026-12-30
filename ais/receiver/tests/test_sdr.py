@@ -114,6 +114,33 @@ class Tests(unittest.TestCase):
         for frame in frames:
             self.assertEqual(sentence(frame),frame+b'\r\n')
 
+    def test_reception_that_should_run_is_started_again_after_a_restart(self):
+        import service
+        engine = {'state': 'stopped'}
+        calls = []
+
+        def agent(path, data=None):
+            calls.append(path)
+            if path == '/start': engine['state'] = 'running'
+            return dict(engine)
+        with tempfile.TemporaryDirectory() as d:
+            old = service.agent, service.router
+            service.agent, service.router = agent, Router(d)
+            try:
+                self.assertFalse(service.ensure_running()); self.assertEqual(calls, [])
+                service.set_wanted(True)
+                self.assertTrue(service.ensure_running()); self.assertEqual(calls, ['/status', '/start'])
+                self.assertFalse(service.ensure_running())
+                engine['state'] = 'stopped'
+                self.assertTrue(service.ensure_running())
+                engine['state'] = 'finished'           # a replayed file ended: not started again
+                self.assertFalse(service.ensure_running())
+                service.set_wanted(False); engine['state'] = 'stopped'
+                self.assertFalse(service.ensure_running())
+            finally:
+                service.router.handler.close()
+                service.agent, service.router = old
+
     def test_log_cap_reduction(self):
         with tempfile.TemporaryDirectory() as td:
             router=Router(td)

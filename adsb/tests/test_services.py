@@ -171,6 +171,30 @@ def test_receiver_router_api_needs_token_and_saving_stops(tmp_path, monkeypatch)
         rxservice.router.close()
 
 
+def test_reception_that_should_run_is_started_again_after_a_restart(tmp_path, monkeypatch):
+    engine = {'state': 'stopped'}
+    calls = []
+
+    def agent(path, data=None):
+        calls.append(path)
+        if path == '/start':
+            engine['state'] = 'running'
+        return dict(engine)
+    monkeypatch.setattr(rxservice, 'agent', agent)
+    monkeypatch.setattr(rxservice, 'router', rxcore.Router(tmp_path, config(destinations=[], running=False)))
+    try:
+        assert rxservice.ensure_running() is False and calls == []          # never started: left stopped
+        rxservice.router.set_running(True)
+        assert rxservice.ensure_running() is True and calls == ['/status', '/start']
+        assert rxservice.ensure_running() is False                          # already running
+        engine['state'] = 'stopped'                                          # the receiver container restarted
+        assert rxservice.ensure_running() is True
+        engine['state'] = 'retrying'                                         # the engine retries by itself
+        assert rxservice.ensure_running() is False
+    finally:
+        rxservice.router.close()
+
+
 def test_tx_settings_and_api(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         txservice.settings({'amplitude': 2})

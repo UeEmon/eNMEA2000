@@ -1,0 +1,153 @@
+"""End-to-end and recovery check of the production layout (run on the host after deploy/production.sh).
+
+1. An aircraft sent like SIN-ORCAS ($PADSB to TCP 30010) comes out of the main app's raw output (TCP 10120).
+2. A container whose process hangs (SIGSTOP, still running) is restarted by the watchdog and becomes healthy again.
+3. After a restart of the ADS-B receiver container, reception starts again by itself and the aircraft flows again.
+
+    python3 deploy/smoke.py [--skip-recovery]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+ICAO = 'B0AC99'
+
+
+def padsb(lat: float) -> bytes:
+    body = f'PADSB,{ICAO},SMOKE01,{lat:.6f},139.900000,3000,180.0,90.0,0,1'
+    check = 0
+    for c in body:
+        check ^= ord(c)
+    return f'${body}*{check:02X}\r\n'.encode()
+
+
+class Feeder(threading.Thread):
+    """Sends the aircraft once a second, reconnecting as SIN-ORCAS does."""
+
+    def __init__(self, port: int):
+        super().__init__(daemon=True)
+        self.port, self.stop = port, threading.Event()
+
+    def run(self):
+        lat = 35.0
+        while not self.stop.is_set():
+            try:
+                with socket.create_connection(('127.0.0.1', self.port), 5) as s:
+                    while not self.stop.is_set():
+                        lat += 0.0005
+                        s.sendall(padsb(lat))
+                        time.sleep(1)
+            except OSError:
+                time.sleep(2)
+
+
+def wait_raw(port: int, timeout: float) -> str:
+    """The first $PADSB line of our aircraft on the raw output."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(('127.0.0.1', port), 5) as s:
+                s.settimeout(2)
+                pending = b''
+                while time.monotonic() < deadline:
+                    try:
+                        data = s.recv(65536)
+                    except socket.timeout:
+                        continue
+                    if not data:
+                        break
+                    *lines, pending = (pending + data).split(b'\n')
+                    for line in lines:
+                        if line.startswith(b'$PADSB,' + ICAO.encode()):
+                            return line.decode().strip()
+        except OSError:
+            time.sleep(1)
+    raise AssertionError(f'no $PADSB of {ICAO} on TCP {port} within {timeout:.0f} s')
+
+
+HANG = ("import os, signal, sys\n"
+        "for p in os.listdir('/proc'):\n"
+        "    if p.isdigit() and int(p) not in (1, os.getpid()):\n"
+        "        try: cmd = open(f'/proc/{p}/cmdline', 'rb').read()\n"
+        "        except OSError: continue\n"
+        "        if sys.argv[1].encode() in cmd and b'import os, signal' not in cmd: os.kill(int(p), signal.SIGSTOP)\n")
+
+
+def hang(container: str, process: str):
+    """Freeze the service process: the container keeps running, but the healthcheck gets no answer."""
+    docker('exec', container, 'python', '-c', HANG, process)
+
+
+def docker(*args: str) -> str:
+    return subprocess.run(['docker', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def health(container: str) -> str:
+    return docker('inspect', '-f', '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}', container)
+
+
+def watchdog_events(port: int) -> list[dict]:
+    return json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/status', timeout=5))['events']
+
+
+def wait_for(what: str, predicate, timeout: float):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return
+        except Exception:
+            pass
+        time.sleep(2)
+    raise AssertionError(f'timed out: {what}')
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--external-port', type=int, default=30010)
+    p.add_argument('--raw-port', type=int, default=10120)
+    p.add_argument('--watchdog-port', type=int, default=8099)
+    p.add_argument('--skip-recovery', action='store_true')
+    args = p.parse_args()
+
+    feeder = Feeder(args.external_port)
+    feeder.start()
+    print('1. SIN-ORCASのA/C → 30010 → ADS-B模擬経路 → 本体 → 10120:', wait_raw(args.raw_port, 120), flush=True)
+    if args.skip_recovery:
+        return
+
+    router = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=enmea-adsb',
+                    '--filter', 'label=com.docker.compose.service=receiver-router')
+    restarted = lambda: len([e for e in watchdog_events(args.watchdog_port)
+                             if e['kind'] == 'restarted' and e['container'] == 'enmea-adsb/receiver-router'])
+    before = restarted()
+    hang(router, 'adsb.rxservice')
+    print('2. ADS-B受信部（receiver-router）のプロセスを止めて（SIGSTOP）応答しない状態にしました。監視役の再起動を待ちます…',
+          flush=True)
+    wait_for('watchdog restart', lambda: restarted() > before, 240)
+    wait_for('healthy again', lambda: health(router) == 'healthy', 120)
+    print('   監視役が再起動し、healthy に戻りました', flush=True)
+
+    receiver = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=enmea-adsb',
+                      '--filter', 'label=com.docker.compose.service=receiver')
+    docker('restart', receiver)
+    print('3. ADS-B受信部（receiver）を再起動しました。受信の自動再開を待ちます…', flush=True)
+    time.sleep(5)
+    print('   受信再開:', wait_raw(args.raw_port, 120), flush=True)
+    feeder.stop.set()
+    print('OK')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (AssertionError, subprocess.CalledProcessError) as e:
+        print(f'FAILED: {e}', file=sys.stderr)
+        sys.exit(1)

@@ -5,11 +5,12 @@ import os
 import signal
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from core import Router, validate
+from core import Router, atomic_json, validate
 from engine import Engine
 
 ROLE = os.environ.get('SDR_ROLE', 'router')
@@ -17,6 +18,41 @@ TOKEN = os.environ.get('SDR_TOKEN', '')
 router = None
 engine = None
 control_lock = threading.RLock()
+KEEP_RUNNING_INTERVAL = float(os.environ.get('SDR_KEEP_RUNNING_INTERVAL', '10'))
+
+
+def wanted():
+    """Whether reception should be running: set by 受信開始, cleared by 受信停止 and by saving the settings."""
+    try:
+        return bool(json.loads((router.directory / 'running.json').read_text())['running'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def set_wanted(value):
+    atomic_json(router.directory / 'running.json', {'running': bool(value)})
+
+
+def ensure_running():
+    """Start reception again when it should run but the receiver container came back stopped
+    (after a restart of the receiver, the router or the whole host). Returns True when it started it."""
+    with control_lock:
+        if not wanted():
+            return False
+        if agent('/status').get('state') != 'stopped':
+            return False
+        agent('/start', router.config)
+        return True
+
+
+def keep_running():
+    while True:
+        try:
+            if ensure_running():
+                print('reception started again after a restart', flush=True)
+        except (OSError, ValueError, urllib.error.URLError):
+            pass                                   # receiver not answering yet: try again
+        time.sleep(KEEP_RUNNING_INTERVAL)
 
 
 def agent(path, data=None):
@@ -96,12 +132,17 @@ class Handler(BaseHTTPRequestHandler):
                     if path == '/api/config' and post:
                         config = validate(data)
                         agent('/stop', {})
+                        set_wanted(False)
                         router.configure(config)
                         return self.reply(200, config)
                     if path in ('/api/start', '/api/reconnect') and post:
-                        return self.reply(200, agent('/start', router.config))
+                        result = agent('/start', router.config)
+                        set_wanted(True)
+                        return self.reply(200, result)
                     if path == '/api/stop' and post:
-                        return self.reply(200, agent('/stop', {}))
+                        result = agent('/stop', {})
+                        set_wanted(False)
+                        return self.reply(200, result)
             self.reply(404, {'error': 'Not found'})
         except urllib.error.HTTPError as exc:
             self.reply(502, {'error': exc.read(4096).decode(errors='replace')})
@@ -132,6 +173,7 @@ def main():
                     packet, _ = sock.recvfrom(65535)
                     router.ingest(packet)
         threading.Thread(target=receive, daemon=True).start()
+        threading.Thread(target=keep_running, daemon=True).start()
     server = ThreadingHTTPServer(('0.0.0.0', 8001 if ROLE == 'receiver' else 8002), Handler)
     def shutdown(*_):
         threading.Thread(target=server.shutdown, daemon=True).start()
