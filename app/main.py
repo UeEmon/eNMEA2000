@@ -19,7 +19,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
-from .parser import AisDuplicateFilter, Decoder, SENTENCE, utcnow
+from .parser import AdsbDuplicateFilter, AisDuplicateFilter, Decoder, SENTENCE, utcnow
+from . import receivers
 from .store import Store, WatchConflict
 from .relay import RawRelay, avr_line, parse_destinations, raw_line
 
@@ -46,12 +47,20 @@ AVR_OUT_UDP = parse_destinations(os.getenv('AVR_OUT_UDP', ''))
 # AIS heard by several receivers: copies from another source within this many seconds are relayed
 # unchanged but not stored or shown. 0 turns the check off.
 AIS_DEDUP_SECONDS = float(os.getenv('AIS_DEDUP_SECONDS', '10'))
+# ADS-B heard by several receivers: one receiver per aircraft; the others' lines are relayed but not stored.
+ADSB_DEDUP_SECONDS = float(os.getenv('ADSB_DEDUP_SECONDS', '10'))
+# off: receivers may introduce themselves ($PENMR, app.receivers). required: only introduced receivers, no UDP.
+RECEIVER_AUTH = os.getenv('RECEIVER_AUTH', 'off').strip().lower()
+if RECEIVER_AUTH not in ('off', 'required'): raise RuntimeError('RECEIVER_AUTH must be off or required')
+HELLO_TIMEOUT = float(os.getenv('RECEIVER_HELLO_TIMEOUT', '10'))
 RAW_OUT_ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('RAW_OUT_ALLOW_CIDRS', '').split(',') if v.strip()]
 
 class Runtime:
     def __init__(self):
         self.decoder = Decoder()
         self.ais_dedup = AisDuplicateFilter(AIS_DEDUP_SECONDS)
+        self.adsb_dedup = AdsbDuplicateFilter(ADSB_DEDUP_SECONDS)
+        self.receivers = {}     # receiver id -> what is known since start (connections, last data)
         self.queue = asyncio.Queue(maxsize=int(os.getenv('QUEUE_SIZE','10000')))
         self.clients = set()
         self.jobs = {}
@@ -59,7 +68,7 @@ class Runtime:
         self.metrics = {'datagrams':0, 'tcp_connections':0, 'tcp_sentences':0,
                         'queue_dropped':0, 'rejected_sources':0,
                         'socket_errors':0, 'db_errors':0, 'ws_dropped':0, 'last_received':None,
-                        'avr_frames':0, 'avr_rejected':0}
+                        'avr_frames':0, 'avr_rejected':0, 'receiver_rejected':0, 'udp_refused':0}
         self.enabled = True
         self.transport = None
         self.tcp_server = None
@@ -71,6 +80,24 @@ class Runtime:
         self.relay = None
         self.avr_relay = None
         self.avr_server = None
+
+    def receiver_connected(self, known, ip, channel):
+        r = self.receivers.setdefault(known['id'], {'id': known['id'], 'connections': {}, 'sentences': 0,
+                                                    'last_received': None, 'connected_at': None})
+        r.update(name=known['name'], kind=known['kind'], address=ip, connected_at=utcnow())
+        r['connections'][channel] = r['connections'].get(channel, 0) + 1
+
+    def receiver_disconnected(self, receiver_id, channel):
+        r = self.receivers.get(receiver_id)
+        if r: r['connections'][channel] = max(0, r['connections'].get(channel, 0) - 1)
+
+    def tag(self, row):
+        """Which receiver a row came from, and whether that receiver is a simulated one."""
+        receiver_id = receivers.receiver_of(row.get('source'))
+        if receiver_id:
+            row['receiver'] = receiver_id
+            if (self.receivers.get(receiver_id) or {}).get('kind') == 'simulated': row['simulated'] = True
+        return row
 
     def publish(self, rows):
         alerts=[a for row in rows for a in row.get('watch_alerts',[])]
@@ -89,13 +116,14 @@ class Runtime:
             while len(batch) < 200 and not self.queue.empty(): batch.append(self.queue.get_nowait())
             rows = []
             for raw, source, at in batch:
-                row = self.decoder.parse(raw, source, at)
-                rows.append(self.ais_dedup.mark(row, self.decoder.completed_parts))
+                row = self.tag(self.decoder.parse(raw, source, at))
+                row = self.ais_dedup.mark(row, self.decoder.completed_parts)
+                rows.append(self.adsb_dedup.mark(row))
             # Relay before the DB write so the raw output keeps flowing even if storage fails.
             if self.relay:
                 try: self.relay.publish(rows)
                 except Exception: log.exception('Raw output relay failed')
-            # A cross-receiver AIS copy is relayed above but neither stored nor shown.
+            # A cross-receiver AIS / ADS-B copy is relayed above but neither stored nor shown.
             rows = [row for row in rows if not row.get('duplicate_of')]
             if not rows:
                 for _ in batch: self.queue.task_done()
@@ -114,6 +142,9 @@ class UDP(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         s = self.state
         if not s.enabled: return
+        if RECEIVER_AUTH == 'required':        # UDP cannot introduce itself
+            s.metrics['udp_refused'] += 1
+            return
         if ALLOW and not any(ipaddress.ip_address(addr[0]) in net for net in ALLOW):
             s.metrics['rejected_sources'] += 1
             return
@@ -132,6 +163,36 @@ class UDP(asyncio.DatagramProtocol):
         self.state.metrics['socket_errors'] += 1
         log.error('UDP error: %s', exc)
 
+async def introduce(reader, ip, port, channel):
+    """Read the receiver's introduction ($PENMR) if it sends one.
+
+    Returns (source, first line still to be processed or None), or None when the connection must be closed.
+    """
+    try:
+        first = await asyncio.wait_for(reader.readline(), timeout=HELLO_TIMEOUT if RECEIVER_AUTH == 'required' else 120)
+    except (asyncio.TimeoutError, ValueError):
+        return None
+    if not first: return None
+    text = first.decode('ascii', errors='replace')
+    anonymous = f'{channel}:{ip}:{port}'
+    if not receivers.is_hello(text):
+        if RECEIVER_AUTH == 'required':
+            state.metrics['receiver_rejected'] += 1
+            log.warning('%s %s: closed, no receiver introduction ($PENMR)', channel, ip)
+            return None
+        return anonymous, first
+    parsed = receivers.parse_hello(text)
+    known = None
+    if parsed:
+        record = await asyncio.to_thread(state.store.receiver, parsed[0])
+        known = receivers.verify({parsed[0]: record} if record else {}, *parsed)
+    if not known:
+        state.metrics['receiver_rejected'] += 1
+        log.warning('%s %s: unknown receiver or wrong token (%s)', channel, ip, parsed[0] if parsed else 'malformed')
+        return None if RECEIVER_AUTH == 'required' else (anonymous, None)
+    state.receiver_connected(known, ip, channel)
+    return receivers.source_of(known['id']), None
+
 async def handle_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     peer = writer.get_extra_info('peername')
     ip, port = peer[0], peer[1]
@@ -141,49 +202,68 @@ async def handle_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
         await writer.wait_closed()
         return
     state.metrics['tcp_connections'] += 1
-    source = f'tcp:{ip}:{port}'
+    receiver_id = None
     try:
+        intro = await introduce(reader, ip, port, 'tcp')
+        if not intro: return
+        source, line = intro
+        receiver_id = receivers.receiver_of(source)
         while True:
-            try:
-                line = await asyncio.wait_for(reader.readline(), timeout=120)
-            except (asyncio.TimeoutError, ValueError) as exc:
-                if isinstance(exc, ValueError): state.metrics['socket_errors'] += 1
-                break
-            if not line: break
+            if line is None:
+                try:
+                    line = await asyncio.wait_for(reader.readline(), timeout=120)
+                except (asyncio.TimeoutError, ValueError) as exc:
+                    if isinstance(exc, ValueError): state.metrics['socket_errors'] += 1
+                    break
+                if not line: break
+            text, line = line.decode('ascii', errors='replace'), None
             if not state.enabled: continue
             at = utcnow()
-            for raw in SENTENCE.findall(line.decode('ascii', errors='replace')) or [line.decode('ascii', errors='replace')]:
+            for raw in SENTENCE.findall(text) or [text]:
                 try:
                     state.queue.put_nowait((raw[:8192], source, at))
                     state.metrics['tcp_sentences'] += 1
                     state.metrics['last_received'] = at
+                    if receiver_id:
+                        r = state.receivers[receiver_id]
+                        r['sentences'] += 1
+                        r['last_received'] = at
                 except asyncio.QueueFull:
                     state.metrics['queue_dropped'] += 1
     finally:
         state.metrics['tcp_connections'] -= 1
+        if receiver_id: state.receiver_disconnected(receiver_id, 'tcp')
         writer.close()
         await writer.wait_closed()
 
 async def handle_avr(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     """ADS-B AVR input: relayed (not stored) to AVR_OUT_PORT when the CRC is correct."""
-    ip = writer.get_extra_info('peername')[0]
+    ip, port = writer.get_extra_info('peername')[:2]
     if ALLOW and not any(ipaddress.ip_address(ip) in net for net in ALLOW):
         state.metrics['rejected_sources'] += 1
         writer.close()
         await writer.wait_closed()
         return
+    receiver_id = None
     try:
+        intro = await introduce(reader, ip, port, 'avr')
+        if not intro: return
+        source, line = intro
+        receiver_id = receivers.receiver_of(source)
         while True:
-            try: line = await asyncio.wait_for(reader.readline(), timeout=120)
-            except (asyncio.TimeoutError, ValueError): break
-            if not line: break
+            if line is None:
+                try: line = await asyncio.wait_for(reader.readline(), timeout=120)
+                except (asyncio.TimeoutError, ValueError): break
+                if not line: break
+            text, line = line.decode('ascii', errors='replace'), None
             if not state.enabled: continue
-            out = avr_line(line.decode('ascii', errors='replace'))
+            out = avr_line(text)
             if out:
                 state.metrics['avr_frames'] += 1
                 state.avr_relay.send_lines([out])
-            elif line.strip(): state.metrics['avr_rejected'] += 1
+            elif text.strip(): state.metrics['avr_rejected'] += 1
     finally:
+        if receiver_id: state.receiver_disconnected(receiver_id, 'avr')
         writer.close()
         with contextlib.suppress(Exception): await writer.wait_closed()
 
@@ -338,7 +418,20 @@ async def stats():
                        'input_port':AVR_IN_PORT, 'udp_destinations':[f'{h}:{p}' for h,p in AVR_OUT_UDP],
                        **(state.avr_relay.metrics if state.avr_relay else {})},
             'ais_pending':len(state.decoder.groups), 'ais_expired':state.decoder.expired,
-            'ais_duplicates':state.ais_dedup.flagged}
+            'ais_duplicates':state.ais_dedup.flagged, 'adsb_duplicates':state.adsb_dedup.flagged,
+            'receiver_auth':RECEIVER_AUTH}
+
+@app.get('/api/receivers')
+async def receiver_list():
+    """Registered receivers (no tokens) with what is known about them since the main app started."""
+    rows = []
+    for r in await asyncio.to_thread(state.store.receivers):
+        live = state.receivers.get(r['id'], {})
+        rows.append({**r, 'connected': any(live.get('connections', {}).values()),
+                     'connections': live.get('connections', {}), 'address': live.get('address'),
+                     'connected_at': live.get('connected_at'), 'last_received': live.get('last_received'),
+                     'sentences': live.get('sentences', 0)})
+    return {'receiver_auth': RECEIVER_AUTH, 'receivers': rows}
 
 @app.post('/api/udp/{action}')
 async def udp_control(action: str):

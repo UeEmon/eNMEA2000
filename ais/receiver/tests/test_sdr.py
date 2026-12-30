@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import DEFAULT, Destination, Router, sentence, validate
+from core import DEFAULT, Destination, Router, hello_line, sentence, validate
 from engine import command
 
 
@@ -140,6 +140,12 @@ class Tests(unittest.TestCase):
             finally:
                 service.router.handler.close()
                 service.agent, service.router = old
+
+    def test_introduction_only_to_the_main_app(self):
+        env = {'RECEIVER_ID': 'ais-site1', 'RECEIVER_TOKEN': 'T' * 24, 'RECEIVER_HELLO_TARGETS': 'host.docker.internal:10111'}
+        self.assertTrue(hello_line('host.docker.internal', 10111, env).startswith(b'$PENMR,ais-site1,'))
+        self.assertIsNone(hello_line('192.168.1.30', 10111, env))
+        self.assertIsNone(hello_line('host.docker.internal', 10111, dict(env, RECEIVER_ID='')))
 
     def test_log_cap_reduction(self):
         with tempfile.TemporaryDirectory() as td:

@@ -102,6 +102,11 @@ services:
       ADSB_OUTPUTS: ${ADSB_OUTPUTS:-}
       ENMEA_TARGET: ${ENMEA_TARGET:-host.docker.internal:10111}
       ENMEA_AVR_TARGET: ${ENMEA_AVR_TARGET:-host.docker.internal:10115}
+      # Introduces itself to the main app with this ID and token (registered there with python -m app.receivers);
+      # only to the TCP destinations listed in RECEIVER_HELLO_TARGETS.
+      RECEIVER_ID: ${ADSB_RECEIVER_ID:-adsb-local}
+      RECEIVER_TOKEN: ${ADSB_RECEIVER_ENMEA_TOKEN:-}
+      RECEIVER_HELLO_TARGETS: ${ADSB_RECEIVER_HELLO_TARGETS:-${ENMEA_TARGET:-host.docker.internal:10111},${ENMEA_AVR_TARGET:-host.docker.internal:10115}}
     volumes:
       - receiver-data:/data
     extra_hosts:

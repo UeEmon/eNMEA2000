@@ -32,8 +32,9 @@ docker info >/dev/null
 docker compose version >/dev/null
 
 phase='設定ファイルの作成'
-if [ ! -f .env ] || [ ! -f ais/.env ] || ! grep -q '^ADSB_RECEIVER_TOKEN=' adsb/.env 2>/dev/null \
-    || ! grep -q '^ADSB_TX_TOKEN=' adsb/.env; then
+if [ ! -f .env ] || ! grep -q '^AIS_RECEIVER_ENMEA_TOKEN=' ais/.env 2>/dev/null \
+    || ! grep -q '^ADSB_RECEIVER_TOKEN=' adsb/.env 2>/dev/null || ! grep -q '^ADSB_TX_TOKEN=' adsb/.env \
+    || ! grep -q '^ADSB_RECEIVER_ENMEA_TOKEN=' adsb/.env; then
   # Match the host user so mode-0600 secrets remain readable on Linux.
   docker run --rm --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=$ROOT,target=/work" -w /work \
@@ -77,6 +78,24 @@ done
 phase='本体の起動'
 printf '\n起動中: 本体\n'
 compose_in . up -d --build --wait
+
+# The receivers introduce themselves to the main app by ID and token (app/receivers.py): register them,
+# as simulated while they read the transmit emulators.
+register_receiver() {  # env file, id key, token key, default id, kind, name
+  local id token
+  id="$(env_port "$1" "$2" "$4")"
+  token="$(sed -n "s/^$3=//p" "$ROOT/$1" | tail -n 1)"
+  [ -n "$token" ] || return 0
+  printf '%s\n' "$token" | compose_in . exec -T app python -m app.receivers set "$id" --name "$6" \
+    $([ "$5" = simulated ] && printf -- '--simulated') --token-stdin
+}
+phase='受信部の登録'
+register_receiver ais/.env AIS_RECEIVER_ID AIS_RECEIVER_ENMEA_TOKEN ais-local \
+  "$([ -n "$AIS_RTL_TCP" ] && echo real || echo simulated)" 'NMEA受信部（この端末）'
+if [ "${ADSB_ENABLE:-1}" != 0 ]; then
+  register_receiver adsb/.env ADSB_RECEIVER_ID ADSB_RECEIVER_ENMEA_TOKEN adsb-local \
+    "$([ -n "$ADSB_RTL_TCP" ] && echo real || echo simulated)" 'ADS-B受信部（この端末）'
+fi
 phase='AISの起動'
 printf '\n起動中: ais\n'
 compose_in ais up -d --build --wait

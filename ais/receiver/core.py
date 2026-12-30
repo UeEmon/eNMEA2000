@@ -3,6 +3,7 @@ import collections
 import json
 import logging
 import logging.handlers
+import os
 import queue
 import re
 import socket
@@ -92,6 +93,24 @@ def sentence(raw):
     return raw + b'\r\n'
 
 
+def hello_line(host, port, env=None):
+    """The introduction ($PENMR,id,token) for a TCP destination listed in RECEIVER_HELLO_TARGETS, else None.
+
+    The main app knows the receiver by this ID (app.receivers). The token stays in the environment: it is never
+    saved in the settings, shown on the page or sent to the other destinations (iPads etc.).
+    """
+    env = os.environ if env is None else env
+    receiver_id, token = env.get('RECEIVER_ID', '').strip(), env.get('RECEIVER_TOKEN', '').strip()
+    targets = {t.strip().lower() for t in env.get('RECEIVER_HELLO_TARGETS', '').split(',') if t.strip()}
+    if not receiver_id or not token or f'{host}:{port}'.lower() not in targets:
+        return None
+    body = f'PENMR,{receiver_id},{token}'
+    check = 0
+    for c in body:
+        check ^= ord(c)
+    return f'${body}*{check:02X}\r\n'.encode()
+
+
 class Destination:
     """Independent bounded queue. Anything queued during a disconnect is discarded."""
     def __init__(self, config):
@@ -128,6 +147,9 @@ class Destination:
                 d = self.config
                 if d['protocol'] == 'tcp':
                     self.sock = socket.create_connection((d['host'], d['port']), timeout=2)
+                    hello = hello_line(d['host'], d['port'])
+                    if hello:
+                        self.sock.sendall(hello)
                 else:
                     info = socket.getaddrinfo(d['host'], d['port'], type=socket.SOCK_DGRAM)[0]
                     self.sock = socket.socket(info[0], info[1], info[2])

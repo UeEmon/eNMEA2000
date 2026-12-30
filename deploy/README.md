@@ -12,7 +12,36 @@
 | `enmea-ops`（`deploy/compose.yaml`） | 監視役 `watchdog` | 応答しないコンテナの自動再起動と記録 |
 
 AISの試験系（NMEAシミュレータ・NMEA送信模擬部、`enmea-ais`）は起動しません。動いていれば停止します（保存データは残ります）。
-実際の無線機は各設置場所の受信部から、ネットワーク経由で本体の UDP 10110／TCP 10111 へ送ります。
+実際の無線機は各設置場所の受信部から、ネットワーク経由で本体の TCP 10111（ADS-BのAVRは10115）へ送ります。
+この構成では本体は登録した受信部だけを受け付けます（次節）。UDP 10110 は受け付けません。
+
+## 受信部の登録
+
+受信部は本体へ接続した直後に、受信部IDとトークンを1行（`$PENMR,<ID>,<トークン>*hh`）で名乗ります。
+本体は登録された受信部だけを受け付け（`RECEIVER_AUTH=required`、この構成の既定）、受信履歴の入力元を `rx:<ID>` として残します。
+名乗りの行は保存も10120への中継もしません。トークンは本体にはハッシュだけを残します。
+
+```bash
+# 本体に登録（新しいトークンを1度だけ表示します）
+docker compose -p nmea-observatory exec app python -m app.receivers set site-1 --name '第1受信所'
+docker compose -p nmea-observatory exec app python -m app.receivers list
+docker compose -p nmea-observatory exec app python -m app.receivers remove site-1
+```
+
+設置場所の受信部の `.env` に、表示されたIDとトークンを書きます。
+
+| 受信部 | ID | トークン | 名乗る宛先（既定） |
+|---|---|---|---|
+| NMEA受信部（`ais/.env`） | `AIS_RECEIVER_ID` | `AIS_RECEIVER_ENMEA_TOKEN` | `AIS_RECEIVER_HELLO_TARGETS`（`host.docker.internal:10111`） |
+| ADS-B受信部（`adsb/.env`） | `ADSB_RECEIVER_ID` | `ADSB_RECEIVER_ENMEA_TOKEN` | `ADSB_RECEIVER_HELLO_TARGETS`（本体のTCPとAVRの宛先） |
+
+宛先が別のホストなら、名乗る宛先にその `ホスト:ポート` を書きます。名乗る宛先に無い出力先（iPad等）にはトークンを送りません。
+
+ADS-B模擬経路（SIN-ORCASのA/C）は起動のたびに `adsb/.env` のIDとトークンで「模擬」として登録され、画面では模擬の記号で表示します。
+
+同じ航空機を複数の受信部が受けたときは、最初に受けた受信部の分だけを保存・中継し、
+その受信部から10秒（`ADSB_DEDUP_SECONDS`）届かなければ次の受信部に切り替えます（AISは従来どおり同一文の重複を除去）。
+受信部ごとの接続状態と受信数は `GET /api/receivers` で見られます。
 
 ## 初回の準備
 
