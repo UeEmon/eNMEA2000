@@ -322,3 +322,33 @@ class AisDuplicateFilter:
         self.seen[key] = (row['source'], now)
         return row
 
+
+
+class AdsbDuplicateFilter:
+    """Keep one receiver per aircraft when several receivers hear it.
+
+    Each ADS-B receiver decodes the same aircraft on its own and sends its own $PADSB lines, so the lines of
+    two receivers differ in timing and position and cannot be matched one by one. Instead, the first receiver
+    heard for an ICAO address becomes that aircraft's receiver; lines from any other receiver are flagged
+    (relayed unchanged, but not stored or shown) while it keeps reporting. When it has been silent for
+    ``window`` seconds, the next receiver heard takes over.
+    """
+    def __init__(self, window=10.0, max_keys=20000, clock=time.monotonic):
+        self.window, self.max_keys, self.clock = window, max_keys, clock
+        self.primary = {}       # icao -> (source, last time)
+        self.flagged = 0
+
+    def mark(self, row):
+        if self.window <= 0 or row.get('sentence_type') != 'ADSB' or row.get('status') != 'ok' or not row.get('icao'):
+            return row
+        now = self.clock()
+        if len(self.primary) >= self.max_keys:
+            self.primary = {k: v for k, v in self.primary.items() if now - v[1] <= self.window}
+            if len(self.primary) >= self.max_keys: self.primary.clear()
+        current = self.primary.get(row['icao'])
+        if current and current[0] != row['source'] and now - current[1] <= self.window:
+            row['duplicate_of'] = current[0]
+            self.flagged += 1
+            return row
+        self.primary[row['icao']] = (row['source'], now)
+        return row

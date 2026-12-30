@@ -97,7 +97,7 @@ function draw(view){
     const description=(aircraft?'ICAO '+latest.icao:'MMSI '+(latest.mmsi||'自船'))+' / '+latest.received_at;
     const symbol=globe.entities.add({name,description,
       position:Cesium.Cartesian3.fromDegrees(lon,lat),
-      ...NmeaSymbols.graphics({own:!latest.mmsi&&!aircraft,watched,platform:aircraft?'aircraft':'ship',selected:latest.id===focusedRow?.id&&(aircraft?latest.icao===focusedRow.icao:latest.mmsi===focusedMmsi)}),
+      ...NmeaSymbols.graphics({simulation:!!latest.simulated,own:!latest.mmsi&&!aircraft,watched,platform:aircraft?'aircraft':'ship',selected:latest.id===focusedRow?.id&&(aircraft?latest.icao===focusedRow.icao:latest.mmsi===focusedMmsi)}),
       label:{text:name,font:'12px sans-serif',fillColor:Cesium.Color.WHITE,showBackground:true,
              pixelOffset:new Cesium.Cartesian2(0,-34),distanceDisplayCondition:new Cesium.DistanceDisplayCondition(0,3000000)}});
     globeEntities.push(symbol);symbolRows.set(symbol,latest);

@@ -76,6 +76,11 @@ services:
     restart: unless-stopped
     environment:
       SDR_TOKEN: ${AIS_RECEIVER_TOKEN:?Run python3 ais/setup.py first}
+      # Introduces itself to the main app with this ID and token (registered there with python -m app.receivers);
+      # only to the TCP destinations listed in RECEIVER_HELLO_TARGETS.
+      RECEIVER_ID: ${AIS_RECEIVER_ID:-ais-local}
+      RECEIVER_TOKEN: ${AIS_RECEIVER_ENMEA_TOKEN:-}
+      RECEIVER_HELLO_TARGETS: ${AIS_RECEIVER_HELLO_TARGETS:-host.docker.internal:${TCP_HOST_PORT:-10111}}
     volumes:
       - receiver-data:/data
     extra_hosts:

@@ -42,7 +42,7 @@ function renderAircraftDetails(row,d,positions){
   $('trackName').textContent=callsign||'ICAO '+row.icao;
   const rate=Number(d.vertical_rate_fpm);
   const fields=[['ICAO',row.icao],['呼出符号',callsign||'—'],['最新受信時刻',new Date(row.received_at).toLocaleString()],
-    ['入力元',row.source],['緯度',Number.isFinite(row.latitude)?row.latitude.toFixed(6)+'°':'—'],
+    ['入力元',row.simulated?row.source+'（模擬）':row.source],['緯度',Number.isFinite(row.latitude)?row.latitude.toFixed(6)+'°':'—'],
     ['経度',Number.isFinite(row.longitude)?row.longitude.toFixed(6)+'°':'—'],['気圧高度',trackNumber(d.altitude_ft,' ft',Infinity,0)],
     ['対地速度',trackNumber(d.ground_speed_kt,' kt')],['対地航跡',trackNumber(d.track_deg,'°',360)],
     ['昇降率',d.vertical_rate_fpm===null||d.vertical_rate_fpm===undefined||!Number.isFinite(rate)?'—':rate+' ft/min'],['メッセージ','ADS-B（$PADSB）']];
@@ -61,7 +61,7 @@ function renderTrackDetails(){
   const watched=watchList.some(w=>w.mmsi&&w.mmsi===row.mmsi||w.imo&&w.imo===String(imo));
   $('trackName').textContent=name|| (row.mmsi?'MMSI '+row.mmsi:'自船 GPS');
   const fields=[['MMSI',row.mmsi||'—'],['IMO',imo||'—'],['監視対象',watched?'登録済み':'未登録'],
-    ['最新受信時刻',new Date(row.received_at).toLocaleString()],['入力元',row.source],
+    ['最新受信時刻',new Date(row.received_at).toLocaleString()],['入力元',row.simulated?row.source+'（模擬）':row.source],
     ['緯度',row.latitude.toFixed(6)+'°'],['経度',row.longitude.toFixed(6)+'°'],
     ['対地針路（COG）',trackNumber(d.course??d.cog??d.true_course,'°',360)],
     ['対地速力（SOG）',trackNumber(d.speed??d.spd_over_grnd,' kn',row.mmsi?102.3:Infinity)],

@@ -15,6 +15,10 @@ DEFAULTS = {
     'ADSB_TX_TOKEN': None,
     'ADSB_TX_WEB_BIND': '127.0.0.1',
     'ADSB_TX_WEB_PORT': '18085',
+    # The ADS-B受信部 introduces itself to the main app with this ID and token (registered by Loop-Back.sh /
+    # deploy/production.sh, or on the main app with: python -m app.receivers set ID).
+    'ADSB_RECEIVER_ID': 'adsb-local',
+    'ADSB_RECEIVER_ENMEA_TOKEN': None,
 }
 
 

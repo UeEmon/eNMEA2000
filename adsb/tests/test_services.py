@@ -237,3 +237,27 @@ def test_tx_feeds_frames_from_avr_source(tmp_path):
     finally:
         stop.set()
         source.close()
+
+
+def test_the_receiver_introduces_itself_to_the_main_app_only(monkeypatch):
+    env = {'RECEIVER_ID': 'adsb-sim', 'RECEIVER_TOKEN': 'T' * 24,
+           'RECEIVER_HELLO_TARGETS': 'host.docker.internal:10111, Host.Docker.Internal:10115'}
+    line = rxcore.hello_line('host.docker.internal', 10115, env)
+    assert line.startswith(b'$PENMR,adsb-sim,' + b'T' * 24 + b'*') and line.endswith(b'\r\n')
+    assert rxcore.hello_line('192.168.1.30', 10110, env) is None                 # an iPad: no token
+    assert rxcore.hello_line('host.docker.internal', 10111, dict(env, RECEIVER_TOKEN='')) is None
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        monkeypatch.setenv('RECEIVER_ID', 'adsb-sim')
+        monkeypatch.setenv('RECEIVER_TOKEN', 'T' * 24)
+        monkeypatch.setenv('RECEIVER_HELLO_TARGETS', f'127.0.0.1:{port}')
+        d = rxcore.Destination({'enabled': True, 'protocol': 'tcp', 'host': '127.0.0.1', 'port': port})
+        try:
+            conn, _ = listener.accept()
+            conn.settimeout(5)
+            assert conn.recv(200).startswith(b'$PENMR,adsb-sim,')
+            conn.close()
+        finally:
+            d.close()

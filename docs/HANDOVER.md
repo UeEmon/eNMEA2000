@@ -84,7 +84,7 @@ Composeプロジェクトは本体（ルート）、AIS（`ais/compose.yaml`、`
 
 ## 4. Docker環境を展開する手順
 
-常設のLinux機で実運用する場合は、本節の `Loop-Back.sh`（試験用）ではなく [実運用構成](../deploy/README.md) の `bash deploy/production.sh` を使います（AIS試験系なし、自動復旧つき）。
+常設のLinux機で実運用する場合は、本節の `Loop-Back.sh`（試験用）ではなく [実運用構成](../deploy/README.md) の `bash deploy/production.sh` を使います（AIS試験系なし、自動復旧つき、登録した受信部だけを受け付ける）。受信部の登録は `python -m app.receivers`（同READMEの「受信部の登録」）。
 
 ### 前提
 

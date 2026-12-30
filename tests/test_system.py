@@ -610,3 +610,86 @@ def test_ais_from_two_receivers_is_stored_once(client):
         if events:break
         time.sleep(.01)
     assert len(events)==1 and events[0]['source']==sources[0] and 'duplicate_of' not in events[0]
+
+
+def _hello(receiver_id, token):
+    from app.receivers import hello_line
+    return (hello_line(receiver_id, token) + '\r\n').encode()
+
+
+def _padsb(icao, lat=35.5):
+    body = f'PADSB,{icao},JAL123,{lat:.6f},139.779800,12500,420.0,287.0,-1472,3'
+    return ('$' + body + '*' + checksum(body) + '\r\n').encode()
+
+
+def _wait_rows(c, icao, count=1):
+    for _ in range(300):
+        rows = c.get(f'/api/events?icao={icao}').json()
+        if len(rows) >= count: return rows
+        time.sleep(.01)
+    return rows
+
+
+def test_receiver_introduction_tags_rows_and_is_not_relayed(client):
+    from app.receivers import token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('adsb-sim', 'ADS-B模擬経路', 'simulated', token_hash('S'*24))
+    with socket.create_connection(('127.0.0.1',main.state.relay.port),timeout=5) as out:
+        time.sleep(.1)
+        with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+            sock.sendall(_hello('adsb-sim','S'*24)+_padsb('B0AC01'))
+            rows=_wait_rows(c,'B0AC01')
+        out.settimeout(3)
+        relayed=out.recv(65536).decode()
+    assert rows[0]['source']=='rx:adsb-sim' and rows[0]['receiver']=='adsb-sim' and rows[0]['simulated'] is True
+    assert '$PADSB,B0AC01' in relayed and 'PENMR' not in relayed and 'S'*24 not in relayed
+    listed={r['id']:r for r in c.get('/api/receivers').json()['receivers']}
+    assert listed['adsb-sim']['kind']=='simulated' and listed['adsb-sim']['sentences']>=1
+    assert 'token_hash' not in listed['adsb-sim']
+    # A wrong token in RECEIVER_AUTH=off: kept as an anonymous source.
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+        sock.sendall(_hello('adsb-sim','W'*24)+_padsb('B0AC02'))
+        rows=_wait_rows(c,'B0AC02')
+    assert rows[0]['source'].startswith('tcp:') and 'simulated' not in rows[0]
+    assert c.get('/api/stats').json()['runtime']['receiver_rejected']>=1
+
+
+def test_adsb_from_two_receivers_is_stored_once(client):
+    from app.receivers import token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('site-a', 'A', 'real', token_hash('A'*24))
+    main.state.store.set_receiver('site-b', 'B', 'real', token_hash('B'*24))
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as a, socket.create_connection(('127.0.0.1',main.TCP_PORT)) as b:
+        a.sendall(_hello('site-a','A'*24)+_padsb('B0AC03',35.5))
+        assert _wait_rows(c,'B0AC03')
+        b.sendall(_hello('site-b','B'*24)+_padsb('B0AC03',35.51))
+        a.sendall(_padsb('B0AC03',35.52))
+        rows=_wait_rows(c,'B0AC03',2)
+        time.sleep(.2)
+        rows=c.get('/api/events?icao=B0AC03').json()
+    assert {r['source'] for r in rows}=={'rx:site-a'} and len(rows)==2
+    assert c.get('/api/stats').json()['adsb_duplicates']>=1
+
+
+def test_receiver_auth_required(client, monkeypatch):
+    from app.receivers import token_hash
+    c,main,port=client;login(c)
+    main.state.store.set_receiver('site-r', 'R', 'real', token_hash('R'*24))
+    monkeypatch.setattr(main,'RECEIVER_AUTH','required')
+    before=c.get('/api/stats').json()['runtime']
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=5) as sock:   # no introduction: closed
+        sock.sendall(_padsb('B0AC04'))
+        assert sock.recv(1)==b''
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=5) as sock:   # wrong token: closed
+        sock.sendall(_hello('site-r','X'*24)+_padsb('B0AC04'))
+        assert sock.recv(1)==b''
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:                      # UDP refused
+        s.sendto(_padsb('B0AC04'),('127.0.0.1',port))
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+        sock.sendall(_hello('site-r','R'*24)+_padsb('B0AC05'))
+        rows=_wait_rows(c,'B0AC05')
+    assert rows[0]['source']=='rx:site-r'
+    time.sleep(.1)
+    assert not c.get('/api/events?icao=B0AC04').json()
+    after=c.get('/api/stats').json()['runtime']
+    assert after['receiver_rejected']-before['receiver_rejected']==2 and after['udp_refused']>before['udp_refused']

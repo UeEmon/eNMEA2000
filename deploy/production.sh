@@ -61,7 +61,8 @@ PY
 esac
 
 phase='設定ファイルの作成'
-if [ ! -f .env ] || ! grep -q '^ADSB_RECEIVER_TOKEN=' adsb/.env 2>/dev/null || ! grep -q '^ADSB_TX_TOKEN=' adsb/.env; then
+if [ ! -f .env ] || ! grep -q '^ADSB_RECEIVER_TOKEN=' adsb/.env 2>/dev/null || ! grep -q '^ADSB_TX_TOKEN=' adsb/.env \
+    || ! grep -q '^ADSB_RECEIVER_ENMEA_TOKEN=' adsb/.env; then
   docker run --rm --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=$ROOT,target=/work" -w /work \
     python:3.12-slim python -c \
@@ -83,6 +84,9 @@ fi
 
 # Values of the root .env that the other projects need (they read only their own .env otherwise).
 RETENTION_HOURS="$(env_value RETENTION_HOURS 72)"
+# Only receivers registered with an ID and token are read (python -m app.receivers); UDP input is refused.
+RECEIVER_AUTH="$(env_value RECEIVER_AUTH required)"
+export RECEIVER_AUTH
 TCP_HOST_PORT="$(env_value TCP_HOST_PORT 10111)"
 ENMEA_TARGET="${ENMEA_TARGET:-host.docker.internal:$TCP_HOST_PORT}"
 export RETENTION_HOURS TCP_HOST_PORT ENMEA_TARGET
@@ -111,6 +115,12 @@ compose_in . exec -T app python - main < scripts/configure-sdr-chain.py
 
 adsb_started=''
 if [ "${ADSB_SIM_CHAIN:-1}" != 0 ]; then
+  phase='ADS-B模擬経路の登録'
+  adsb_id="$(sed -n 's/^ADSB_RECEIVER_ID=//p' adsb/.env | tail -n 1)"
+  adsb_id="${adsb_id:-adsb-local}"
+  sed -n 's/^ADSB_RECEIVER_ENMEA_TOKEN=//p' adsb/.env | tail -n 1 \
+    | compose_in . exec -T app python -m app.receivers set "$adsb_id" --simulated \
+        --name 'ADS-B模擬経路（SIN-ORCASのA/C）' --token-stdin
   phase='ADS-B模擬経路の起動'
   printf '\n起動中: ADS-B模擬経路（SIN-ORCASのA/C用）\n'
   adsb up -d --build --wait --remove-orphans
@@ -126,7 +136,7 @@ ops up -d --build --wait
 
 printf '\n実運用構成で起動しました。\n'
 printf '  本体            http://%s:18081  (.env の APP_TOKEN)\n' "$(hostname -I 2>/dev/null | awk '{print $1}' || echo localhost)"
-printf '  受信入力        UDP 10110 / TCP %s（許可: %s）\n' "$TCP_HOST_PORT" "$(env_value UDP_ALLOW_CIDRS 全送信元)"
+printf '  受信入力        TCP %s（許可: %s、受信部の認証: %s）\n' "$TCP_HOST_PORT" "$(env_value UDP_ALLOW_CIDRS 全送信元)" "$RECEIVER_AUTH"
 printf '  原文出力        TCP 10120 / AVR 10121（%s）\n' "$(env_value RAW_OUT_BIND 127.0.0.1)"
 if [ -n "$adsb_started" ]; then
   printf '  SIN-ORCASのA/C  TCP %s（%s）→ ADS-B模擬経路 → 本体\n' "$(env_value ADSB_EXTERNAL_PORT 30010)" "$(env_value ADSB_EXTERNAL_BIND 127.0.0.1)"

@@ -97,6 +97,22 @@ def watchdog_events(port: int) -> list[dict]:
     return json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/status', timeout=5))['events']
 
 
+IDENTIFIED = """
+import os
+from app.store import Store
+rows = Store(os.environ['DATABASE_URL']).recent(limit=1, icao='B0AC99')
+print(rows[0]['source'], 'simulated' if rows[0].get('simulated') else 'real') if rows else print('none')
+"""
+
+
+def identified_source() -> str:
+    """The source the main app stored for the test aircraft (rx:<receiver id> once the receiver introduced itself)."""
+    app = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=nmea-observatory',
+                 '--filter', 'label=com.docker.compose.service=app')
+    return subprocess.run(['docker', 'exec', '-i', app, 'python', '-'], input=IDENTIFIED, text=True,
+                          capture_output=True, check=True).stdout.strip()
+
+
 def wait_for(what: str, predicate, timeout: float):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -120,6 +136,9 @@ def main():
     feeder = Feeder(args.external_port)
     feeder.start()
     print('1. SIN-ORCASのA/C → 30010 → ADS-B模擬経路 → 本体 → 10120:', wait_raw(args.raw_port, 120), flush=True)
+    source = identified_source()
+    assert source.startswith('rx:') and source.endswith(' simulated'), f'ADS-B模擬経路が模擬の受信部として名乗っていません: {source}'
+    print(f'   本体は受信部 {source.split()[0]}（模擬）として受け付けました', flush=True)
     if args.skip_recovery:
         return
 

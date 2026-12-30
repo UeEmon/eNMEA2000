@@ -29,6 +29,9 @@ services:
       AVR_OUT_PORT: "10121"
       AVR_OUT_UDP: ${AVR_OUT_UDP:-}
       AIS_DEDUP_SECONDS: ${AIS_DEDUP_SECONDS:-10}
+      ADSB_DEDUP_SECONDS: ${ADSB_DEDUP_SECONDS:-10}
+      # off: receivers may introduce themselves; required: only registered receivers, no UDP (python -m app.receivers)
+      RECEIVER_AUTH: ${RECEIVER_AUTH:-off}
       # Used only while the database holds no retention setting yet (the page's 保存期間設定 wins afterwards).
       RETENTION_HOURS: ${RETENTION_HOURS:-24}
       AUTO_DELETE: ${AUTO_DELETE:-true}

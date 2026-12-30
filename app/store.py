@@ -31,6 +31,11 @@ class Store:
             Column('mmsi', String(9)), Column('imo', String(7)), Column('name', String(120)),
             Column('matched_by', String(12)))
         self.settings = Table('settings', meta, Column('key', String(64), primary_key=True), Column('value', Text))
+        # 受信部: introduced by ID and token on their TCP connection (app.receivers). Only the token's hash is kept.
+        self.receiver_table = Table('receivers', meta, Column('id', String(32), primary_key=True),
+            Column('name', String(120), nullable=False), Column('kind', String(16), nullable=False),
+            Column('token_hash', String(64), nullable=False), Column('created_at', String(40), nullable=False),
+            Column('updated_at', String(40), nullable=False))
         meta.create_all(self.engine)
         if 'icao' not in {c['name'] for c in inspect(self.engine).get_columns('events')}:
             # Databases created before ADS-B support: add the column in place, keep all rows.
@@ -39,6 +44,30 @@ class Store:
                 c.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_events_icao ON events (icao)')
         if url.startswith('sqlite'):
             with self.engine.connect() as c: c.exec_driver_sql('PRAGMA journal_mode=WAL')
+
+    def receivers(self):
+        """Registered receivers without their token hashes."""
+        with self.engine.connect() as c:
+            return [{k: v for k, v in dict(r._mapping).items() if k != 'token_hash'}
+                    for r in c.execute(select(self.receiver_table).order_by(self.receiver_table.c.id))]
+
+    def receiver(self, receiver_id):
+        """One receiver with its token hash (for checking an introduction), or None."""
+        with self.engine.connect() as c:
+            row = c.execute(select(self.receiver_table).where(self.receiver_table.c.id == receiver_id)).first()
+            return dict(row._mapping) if row else None
+
+    def set_receiver(self, receiver_id, name, kind, token_hash):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.engine.begin() as c:
+            old = c.execute(select(self.receiver_table.c.created_at).where(self.receiver_table.c.id == receiver_id)).first()
+            c.execute(self.receiver_table.delete().where(self.receiver_table.c.id == receiver_id))
+            c.execute(self.receiver_table.insert().values(id=receiver_id, name=name, kind=kind, token_hash=token_hash,
+                                                          created_at=old[0] if old else now, updated_at=now))
+
+    def delete_receiver(self, receiver_id):
+        with self.engine.begin() as c:
+            return c.execute(self.receiver_table.delete().where(self.receiver_table.c.id == receiver_id)).rowcount > 0
 
     def add(self, rows):
         with self.engine.begin() as c:
