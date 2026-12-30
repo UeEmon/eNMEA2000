@@ -1,7 +1,10 @@
 name: nmea-observatory
 services:
   app:
-    build: .
+    build:
+      context: .
+      # 1: include Cyclone DDS for the DDS output to SIN-ORCAS (DDS_DOMAIN below, docs/icd-sin-orcas.md I-3)
+      args: {WITH_DDS: "${WITH_DDS:-0}"}
     image: nmea-observatory:local
     restart: unless-stopped
     init: true
@@ -14,6 +17,8 @@ services:
       - "${TCP_BIND:-0.0.0.0}:10115:10115/tcp"
       - "${RAW_OUT_BIND:-127.0.0.1}:10120:10120/tcp"
       - "${RAW_OUT_BIND:-127.0.0.1}:10121:10121/tcp"
+      # DDS to SIN-ORCAS: the unicast discovery and data ports of participant index 0 in domain 20 (7400 + 250 x 20 + 10 / 11)
+      - "${DDS_BIND:-127.0.0.1}:12410-12411:12410-12411/udp"
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     environment:
@@ -34,6 +39,12 @@ services:
       RECEIVER_AUTH: ${RECEIVER_AUTH:-off}
       # Lines stamped at the site and older than this on arrival (kept during a line outage) are stored, not relayed.
       RELAY_MAX_AGE_SECONDS: ${RELAY_MAX_AGE_SECONDS:-30}
+      # DDS output to SIN-ORCAS (app/dds.py): the domain (SIN-ORCAS's operations interface is 20; empty: off) and the
+      # Cyclone DDS settings (peers, the address to advertise). Needs the image built with WITH_DDS=1.
+      DDS_DOMAIN: ${DDS_DOMAIN:-}
+      CYCLONEDDS_URI: ${CYCLONEDDS_URI:-}
+      DDS_AIS_STALE_SECONDS: ${DDS_AIS_STALE_SECONDS:-600}
+      DDS_ADSB_STALE_SECONDS: ${DDS_ADSB_STALE_SECONDS:-60}
       # System screen (/system): the watchdog's status API, set by deploy/compose.app.yaml in the production layout.
       WATCHDOG_URL: ${WATCHDOG_URL:-}
       # Used only while the database holds no retention setting yet (the page's 保存期間設定 wins afterwards).

@@ -1,0 +1,61 @@
+// SIN-ORCAS 運用界面（ドメイン 20）の型のうち、eNMEA2000 が出す 2 つの写し（app/dds.py が同じ項目を同じ順で持つ）。
+// 正本は UeEmon/sin-orcas の backend/aqua_drift/ops_interface/sin_orcas_ops.idl。変えるときは向こうを先に直し（末尾にだけ足す）、ここへ写す。
+module sinads {
+  module ops {
+
+    // 外部の受信装置（eNMEA2000）が受けた AIS の船の最新。MMSI ごとに、位置通報か静的情報を受けるたびに出す。
+    // 位置と静的情報（Type 5・19・24）は別々に届くので、出す側が船ごとにまとめる。長く受けない船は破棄（dispose）する
+    @appendable struct AisVessel {
+      @key long mmsi;
+      string source;               // 出した装置（enmea2000）
+      long long time_ns;           // 最後に受けた時刻（受信部の現地の受信時刻）
+      string receiver_id;          // 最後に受けた受信部（分からなければ空）
+      boolean simulated;           // 模擬の受信部から来た
+      long message_type;           // 最後に受けた通報の種類（1〜27）
+      boolean has_position;
+      double latitude;
+      double longitude;
+      long long position_time_ns;  // 位置を受けた時刻
+      long position_message_type;  // 位置を受けた通報の種類（1・2・3 class A、18・19 class B、27 長距離）
+      boolean has_speed;
+      double speed_kt;
+      boolean has_course;
+      double course_deg;
+      boolean has_heading;
+      double heading_deg;
+      boolean has_nav_status;
+      long nav_status;             // 0 航行中 .. 14（class B にはない）
+      string name;                 // 以下は静的情報。分からなければ空・0
+      string call_sign;
+      long imo;
+      long ship_type;
+      boolean has_size;
+      double length_m;
+      double beam_m;
+      string destination;
+    };
+
+    // 外部の受信装置（eNMEA2000）が受けた ADS-B の航空機の最新。ICAO 番号ごとに、受けるたびに出す。長く受けない機体は破棄する
+    @appendable struct AircraftState {
+      @key string icao;            // 24 ビットの ICAO 番号（16 進 6 桁、大文字）
+      string source;
+      long long time_ns;
+      string receiver_id;
+      boolean simulated;
+      string callsign;
+      boolean has_position;
+      double latitude;
+      double longitude;
+      boolean has_altitude;
+      double altitude_ft;
+      boolean has_ground_speed;
+      double ground_speed_kt;
+      boolean has_track;
+      double track_deg;
+      boolean has_vertical_rate;
+      double vertical_rate_fpm;
+      boolean has_category;
+      long category;
+    };
+  };
+};

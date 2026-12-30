@@ -24,6 +24,7 @@ from .parser import AdsbDuplicateFilter, AisDuplicateFilter, Decoder, SENTENCE, 
 from . import accounts, receivers
 from .store import Store, WatchConflict
 from .relay import RawRelay, avr_line, parse_destinations, raw_line
+from .dds import DdsPublisher
 from .system import SystemMonitor
 
 log = logging.getLogger('nmea')
@@ -72,6 +73,13 @@ USER_WRITES = ('/api/watchlist', '/api/logout', '/api/me/password')
 WATCHDOG_URL = os.getenv('WATCHDOG_URL', '').strip()
 SYSTEM_HISTORY_HOURS = float(os.getenv('SYSTEM_HISTORY_HOURS', os.getenv('RETENTION_HOURS', '72')))
 SYSTEM_SAMPLE_SECONDS = float(os.getenv('SYSTEM_SAMPLE_SECONDS', '10'))
+# DDS (app.dds): the vessels and aircraft heard, published on this domain (SIN-ORCAS's operations interface is 20).
+# Empty: off. Discovery and peers come from CYCLONEDDS_URI (Cyclone DDS XML), see docs/icd-sin-orcas.md.
+DDS_DOMAIN = os.getenv('DDS_DOMAIN', '').strip()
+if DDS_DOMAIN and not (DDS_DOMAIN.isdigit() and 0 <= int(DDS_DOMAIN) <= 232): raise RuntimeError('DDS_DOMAIN must be 0-232')
+DDS_SOURCE = os.getenv('DDS_SOURCE', 'enmea2000').strip() or 'enmea2000'
+DDS_AIS_STALE = float(os.getenv('DDS_AIS_STALE_SECONDS', '600'))
+DDS_ADSB_STALE = float(os.getenv('DDS_ADSB_STALE_SECONDS', '60'))
 RAW_OUT_ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('RAW_OUT_ALLOW_CIDRS', '').split(',') if v.strip()]
 
 class Runtime:
@@ -104,6 +112,7 @@ class Runtime:
         self.relay = None
         self.avr_relay = None
         self.avr_server = None
+        self.dds = None
 
     def receiver_connected(self, known, ip, channel):
         r = self.receivers.setdefault(known['id'], {'id': known['id'], 'connections': {}, 'sentences': 0,
@@ -152,6 +161,10 @@ class Runtime:
                 except Exception: log.exception('Raw output relay failed')
             # A cross-receiver AIS / ADS-B copy is relayed above but neither stored nor shown.
             rows = [row for row in rows if not row.get('duplicate_of')]
+            # DDS before the DB write too: each vessel's / aircraft's latest state (older lines are skipped there).
+            if self.dds:
+                try: self.dds.publish(rows)
+                except Exception: log.exception('DDS publish failed')
             if not rows:
                 for _ in batch: self.queue.task_done()
                 continue
@@ -381,6 +394,10 @@ async def lifespan(app):
     state.avr_relay = RawRelay(AVR_OUT_PORT, udp=AVR_OUT_UDP, allow=RAW_OUT_ALLOW)
     await state.avr_relay.start()
     if AVR_IN_PORT: state.avr_server = await asyncio.start_server(handle_avr, host='0.0.0.0', port=AVR_IN_PORT, limit=16384)
+    if DDS_DOMAIN:
+        state.dds = DdsPublisher(int(DDS_DOMAIN), DDS_SOURCE, DDS_AIS_STALE, DDS_ADSB_STALE)
+        await asyncio.to_thread(state.dds.start)
+    dds_sweep = asyncio.create_task(dds_loop())
     worker = asyncio.create_task(state.consume())
     state.monitor = SystemMonitor(state.store, system_reading, WATCHDOG_URL, sample_s=SYSTEM_SAMPLE_SECONDS,
                                   history_hours=SYSTEM_HISTORY_HOURS)
@@ -388,9 +405,10 @@ async def lifespan(app):
     retention = asyncio.create_task(retention_loop())
     try: yield
     finally:
-        for task in (retention, monitor): task.cancel()
+        for task in (retention, monitor, dds_sweep): task.cancel()
         with contextlib.suppress(asyncio.CancelledError): await retention
         with contextlib.suppress(asyncio.CancelledError): await monitor
+        with contextlib.suppress(asyncio.CancelledError): await dds_sweep
         state.transport.close()
         await state.relay.stop()
         if state.avr_server: state.avr_server.close()
@@ -402,6 +420,7 @@ async def lifespan(app):
         with contextlib.suppress(asyncio.TimeoutError): await asyncio.wait_for(state.queue.join(), 10)
         worker.cancel()
         with contextlib.suppress(asyncio.CancelledError): await worker
+        if state.dds: state.dds.close()
         state.store.engine.dispose()
 
 def system_reading():
@@ -412,7 +431,8 @@ def system_reading():
                   'queue_dropped': m['queue_dropped'], 'db_errors': m['db_errors'],
                   'raw_out_dropped': raw.get('raw_out_dropped', 0) + avr.get('raw_out_dropped', 0),
                   'receiver_rejected': m['receiver_rejected'], 'rejected_sources': m['rejected_sources'],
-                  'late_not_relayed': m['late_not_relayed'], 'site_time_rejected': m['site_time_rejected']},
+                  'late_not_relayed': m['late_not_relayed'], 'site_time_rejected': m['site_time_rejected'],
+                  'dds_out': state.dds.metrics['dds_samples'] if state.dds else 0},
             'r': {rid: r['sentences'] for rid, r in state.receivers.items()},
             'live': {rid: any(r['connections'].values()) for rid, r in state.receivers.items()},
             'g': {'tcp_connections': m['tcp_connections'], 'raw_clients': raw.get('raw_out_clients', 0),
@@ -430,6 +450,16 @@ async def purge_expired():
     state.retention_last = {'run_at':datetime.now(timezone.utc).isoformat(), **result}
     if result['events_deleted']: log.info('Retention purge removed %s events', result['events_deleted'])
     return result
+
+async def dds_loop():
+    """Dispose the DDS vessels and aircraft no longer heard; retry joining the domain if it failed."""
+    while True:
+        await asyncio.sleep(10)
+        if not state.dds: continue
+        try:
+            if not state.dds.running: await asyncio.to_thread(state.dds.start)
+            state.dds.sweep()
+        except Exception: log.exception('DDS sweep failed')
 
 async def retention_loop():
     while True:
@@ -724,7 +754,8 @@ async def system_status():
             'outputs': {'raw': {'port': state.relay.port if state.relay else None,
                                 'clients': state.relay.addresses() if state.relay else []},
                         'avr': {'port': state.avr_relay.port if state.avr_relay else None,
-                                'clients': state.avr_relay.addresses() if state.avr_relay else []}},
+                                'clients': state.avr_relay.addresses() if state.avr_relay else []},
+                        'dds': state.dds.status() if state.dds else {'domain': None, 'running': False}},
             'db': {**db, 'retention_hours': state.retention['hours'], 'auto_delete': state.retention['auto_delete'],
                    'last_purge': state.retention_last, 'errors': state.metrics['db_errors']},
             'maintenance': state.maintenance,

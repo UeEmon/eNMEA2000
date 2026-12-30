@@ -56,7 +56,7 @@ function parts(){
     detail:[['構成','シミュレータ → 送信模擬部 → 受信部 → 受信部ルータ'],...(wd.containers||[]).filter(c=>c.name.startsWith('enmea-adsb/')).map(c=>[c.name.split('/')[1],LABEL[containerState(c)]+'（'+c.status+'）']),
       ...sim.map(r=>['受信部 '+r.id,(r.connected?'接続':'未接続')+' · '+num(receiverRate(r.id),1)+' /分 · 最終受信 '+ago(r.last_received)])],
     edge:{to:'app',state:sim.length?worst(...sim.map(receiverState)):'off',label:sim.length?num(sim.reduce((a,r)=>a+(receiverRate(r.id)||0),0))+' /分（模擬）':'未接続'}});
-  const rows=Math.max(simRow+1,4);
+  const rows=Math.max(simRow+1,5);
   list.push({id:'app',col:2,row:0.5,title:'本体',sub:`受信 ${num(inRate())} /分 · 保存 ${num(rate('stored'))} /分`,state:app,
     detail:[['起動',time(d.started_at)],['コンテナ',container('nmea-observatory/app')?.status||'（監視役なし）'],['受信部の認証',d.receiver_auth==='required'?'登録した受信部のみ':'なし（誰でも受け付け）'],
       ['TCP入力 / AVR入力',`${d.inputs.tcp_port} / ${d.inputs.avr_port}`+(d.inputs.udp_enabled?` · UDP ${d.inputs.udp_port}`:' · UDPは受け付けない')],
@@ -70,10 +70,16 @@ function parts(){
   list.push({id:'out-raw',col:3,row:0,title:'SIN-ORCAS（受信原文）',sub:`TCP ${raw.port} · 接続 ${raw.clients.length}`,state:raw.clients.length?'ok':'off',
     detail:[['役割','受信した文を原文のまま出力（SIN-ORCASは !AIVDM を使用）'],['ポート','TCP '+raw.port],['接続中',raw.clients.join('、')||'なし'],['出力（/分）',num(rate('raw_out'))],['出力の破棄（累計）',num(d.counters.raw_out_dropped)]],
     edge:{from:'app',to:'out-raw',state:raw.clients.length?'ok':'off',label:raw.clients.length?num(rate('raw_out'))+' /分':'接続なし'}});
-  list.push({id:'out-avr',col:3,row:1,title:'ADS-B AVR出力',sub:`TCP ${avr.port} · 接続 ${avr.clients.length}`,state:avr.clients.length?'ok':'off',
+  const dds=d.outputs.dds||{}, ddsState=!dds.domain&&dds.domain!==0?'off':!dds.running?'bad':dds.subscribers?'ok':'warn';
+  list.push({id:'out-dds',col:3,row:1,title:'SIN-ORCAS（DDS）',sub:dds.domain==null?'使っていない（DDS_DOMAIN）':`ドメイン ${dds.domain} · 受け手 ${num(dds.subscribers)}`,state:ddsState,
+    detail:[['役割','船（AisVessel）と航空機（AircraftState）の最新をDDSで配信'],['ドメイン',dds.domain==null?'未設定（DDS_DOMAIN を設定すると配信します）':String(dds.domain)],
+      ['状態',dds.domain==null?'停止':dds.running?'配信中':'DDSを開けません: '+(dds.error||'')],['受け手（読み手）',num(dds.subscribers)],
+      ['配信中の船 / 航空機',num(dds.vessels)+' / '+num(dds.aircraft)],['配信（/分）',num(rate('dds_out'))],['破棄した船・航空機（累計）',num(dds.dds_disposed)],['書き込み失敗（累計）',num(dds.dds_errors)]],
+    edge:{from:'app',to:'out-dds',state:ddsState,label:dds.running?num(rate('dds_out'))+' /分':''}});
+  list.push({id:'out-avr',col:3,row:2,title:'ADS-B AVR出力',sub:`TCP ${avr.port} · 接続 ${avr.clients.length}`,state:avr.clients.length?'ok':'off',
     detail:[['ポート','TCP '+avr.port],['接続中',avr.clients.join('、')||'なし'],['出力（/分）',num(rate('avr_out'))]],
     edge:{from:'app',to:'out-avr',state:avr.clients.length?'ok':'off',label:avr.clients.length?num(rate('avr_out'))+' /分':'接続なし'}});
-  list.push({id:'out-web',col:3,row:2,title:'画面（ブラウザ）',sub:`表示中 ${d.gauges.browsers}`,state:d.gauges.browsers?'ok':'off',
+  list.push({id:'out-web',col:3,row:3,title:'画面（ブラウザ）',sub:`表示中 ${d.gauges.browsers}`,state:d.gauges.browsers?'ok':'off',
     detail:[['表示中の画面',num(d.gauges.browsers)]],edge:{from:'app',to:'out-web',state:d.gauges.browsers?'ok':'off',label:''}});
   const n=(wd.containers||[]).length, bad=(wd.containers||[]).filter(c=>containerState(c)==='bad').length;
   list.push({id:'watchdog',col:3,row:rows-1,title:'監視役',sub:!wd.configured?'この構成では動いていません':wd.error?'接続できません':`コンテナ ${n} · 異常 ${bad}`,state:watchdog==='ok'&&bad?'warn':watchdog,

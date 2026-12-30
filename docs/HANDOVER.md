@@ -51,9 +51,10 @@ flowchart TD
  A -->|/api/export/nmea| N["NMEA原文ファイル"]
  V -->|AVR TCP 10115| A
  A -->|AVR TCP 10121| X["tar1090・VRS等"]
+ A -->|DDS ドメイン20 AisVessel・AircraftState| Y["SIN-ORCAS"]
 ```
 
-外部への出力は本体に統一しています。本体は受信した形式のまま、NMEAをTCP 10120・UDP・`/api/export/nmea`、ADS-BのAVRフレームをTCP 10121で出します（不正な行・CRC不正のフレームは出さない。既定は端末内のみ）。詳細は [READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力) を参照してください。
+外部への出力は本体に統一しています。本体は受信した形式のまま、NMEAをTCP 10120・UDP・`/api/export/nmea`、ADS-BのAVRフレームをTCP 10121で出します（不正な行・CRC不正のフレームは出さない。既定は端末内のみ）。このほか、`DDS_DOMAIN` を設定すると船と航空機の最新をDDS（SIN-ORCASの運用界面、ドメイン20）へ出します（`app/dds.py`、[接続仕様 I-3](icd-sin-orcas.md)）。詳細は [READMEの受信フォーマットのまま出力](../README.md#受信フォーマットのまま出力) を参照してください。
 
 Composeプロジェクトは本体（ルート）、AIS（`ais/compose.yaml`、`enmea-ais`）、ADS-B（`adsb/compose.yaml`、`enmea-adsb`）の3つです。AISとADS-Bは同じ形にそろえてあり、どちらもサービス `simulator`（シミュレータ）・`tx`（送信模擬部）・`receiver`（受信部）を持ちます。NMEA受信部だけは、AIS-catcherの `receiver`、転送と管理APIの `receiver-router`、管理画面の `receiver-web` の3コンテナで、`receiver → receiver-router` は内部UDP 10112で接続します。系統から本体への接続は `host.docker.internal` とホスト公開ポートを通ります。AIS系統内の連接（シミュレータ → 送信模擬部 → 受信部）も、外部の実機と同じ扱いにするため `host.docker.internal` を使います。ADS-B系統内はサービス名（`simulator:30002`、`tx:1236`）で接続します。
 

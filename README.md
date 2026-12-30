@@ -163,6 +163,7 @@ AIS全Typeの確認には `samples/ais-all-types.log` をアップロードし�
 | 配信 | WebSocket。切断後の再接続、配信遅延時の最新履歴再取得 |
 | 出力 | JSONL全項目、GeoJSON位置情報、NMEA原文（受信したセンテンスをそのまま）。APIでsource/MMSI/ICAOによる絞り込み可 |
 | 原文中継 | 受信したセンテンスを変更せずTCP 10120、ADS-BのAVRフレームをTCP 10121で配信、指定UDP宛先へも送信（[受信フォーマットのまま出力](#受信フォーマットのまま出力)） |
+| DDS出力 | 船（`AisVessel`）と航空機（`AircraftState`）の最新をSIN-ORCASの運用界面（DDS ドメイン20）へ配信（[DDSで出力](#ddsで出力sin-orcas)） |
 | 認証 | ランダムトークンでログイン、有効期限12時間の署名Cookie、Origin検査 |
 | 保持 | Dockerボリューム／AWS EBS、ファイルジョブ情報。中断ジョブは再起動時に明示 |
 
@@ -402,3 +403,16 @@ nc 127.0.0.1 10121
 - TCP 10120は認証がありません。LANへ公開するときは `RAW_OUT_ALLOW_CIDRS` で接続元を絞ってください。
 - `RAW_OUT_UDP` に本体自身のUDP 10110（`127.0.0.1`・`localhost`・`host.docker.internal`）を指定すると無限ループになるため、起動時に拒否します。
 - 設定は `.env` に書き、`docker compose up -d` で反映します。
+
+## DDSで出力（SIN-ORCAS）
+
+受信したAISの船とADS-Bの航空機を、DDS（OMG Data Distribution Service、Eclipse Cyclone DDS）でSIN-ORCASの運用界面（ドメイン20）へ出せます（`app/dds.py`）。船は MMSI ごとの最新（`AisVessel`、位置と船名・船種・大きさなどをまとめたもの）、航空機は ICAO 番号ごとの最新（`AircraftState`）で、後から加わった受け手にも今いる分が届きます。型はSIN-ORCASの `sin_orcas_ops.idl` が正本です。
+
+```bash
+# .env
+WITH_DDS=1        # Cyclone DDS 入りのイメージを作る（既定 0 は入れない）
+DDS_DOMAIN=20     # 空なら出さない
+docker compose up -d --build
+```
+
+別ホストのSIN-ORCASへ出すときは `DDS_BIND=0.0.0.0` と `CYCLONEDDS_URI`（相手のアドレスとこのホストのLANアドレス）を設定します。取り決めと設定例は [SIN-ORCASとの接続仕様の I-3](docs/icd-sin-orcas.md#i-3-船航空機ddsドメイン-20) を見てください。状態はシステム管理画面の「SIN-ORCAS（DDS）」に出ます。

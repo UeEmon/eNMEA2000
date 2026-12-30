@@ -180,6 +180,9 @@ if [ "${accounts:-0}" = 0 ]; then
 fi
 printf '  受信入力        TCP %s（許可: %s、受信部の認証: %s）\n' "$TCP_HOST_PORT" "$(env_value UDP_ALLOW_CIDRS 全送信元)" "$RECEIVER_AUTH"
 printf '  原文出力        TCP 10120 / AVR 10121（%s）\n' "$(env_value RAW_OUT_BIND 127.0.0.1)"
+if [ -n "$(env_value DDS_DOMAIN '')" ]; then
+  printf '  DDS出力         ドメイン %s・UDP 12410-12411（%s）\n' "$(env_value DDS_DOMAIN '')" "$(env_value DDS_BIND 127.0.0.1)"
+fi
 if [ -n "$adsb_started" ]; then
   printf '  SIN-ORCASのA/C  TCP %s（%s）→ ADS-B模擬経路 → 本体\n' "$(env_value ADSB_EXTERNAL_PORT 30010)" "$(env_value ADSB_EXTERNAL_BIND 127.0.0.1)"
 fi

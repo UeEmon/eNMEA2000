@@ -2,12 +2,14 @@
 
 eNMEA2000（実運用構成、`deploy/`）と SIN-ORCAS（UeEmon/sin-orcas の `external-gateway`）の間の取り決めです。
 データの流れは **eNMEA2000 → SIN-ORCAS の一方向**です。ただし、SIN-ORCAS の A/C（設標者）を eNMEA2000 の地図に出すために、
-SIN-ORCAS が eNMEA2000 の ADS-B 模擬経路の入口（シミュレーターの口）へ A/C を送ります。どちらの接続も TCP で、つなぐのは SIN-ORCAS 側です。
+SIN-ORCAS が eNMEA2000 の ADS-B 模擬経路の入口（シミュレーターの口）へ A/C を送ります。I-1・I-2 は TCP で、つなぐのは SIN-ORCAS 側です。
+I-3 は I-1 の代わりに使える DDS（OMG Data Distribution Service）の接続で、SIN-ORCAS の運用界面（ドメイン 20）に船と航空機の最新を出します。
 
 | 接続 | 向き | eNMEA2000 の口 | SIN-ORCAS の接続 id | 内容 |
 |---|---|---|---|---|
 | I-1 受信原文 | eNMEA2000 → SIN-ORCAS | TCP 10120（本体の原文出力） | `enmea2000` | 受信した文を原文のまま。SIN-ORCAS は `!AIVDM` だけを使う |
 | I-2 A/C の位置 | SIN-ORCAS → eNMEA2000 | TCP 30010（ADS-B模擬経路の外部入力） | `aircraft` | `$PADSB` を毎秒 |
+| I-3 船・航空機（DDS） | eNMEA2000 → SIN-ORCAS | DDS ドメイン 20（UDP 12410・12411） | `enmea2000`（`GATEWAY_ENMEA_BUS=dds`） | `AisVessel`・`AircraftState`（1 隻・1 機ごとの最新） |
 | （参考）ADS-B AVR | eNMEA2000 → 外部 | TCP 10121 | 使っていない | CRC の通った ADS-B のフレーム |
 
 ## I-1 受信原文（TCP 10120）
@@ -41,6 +43,37 @@ SIN-ORCAS が eNMEA2000 の ADS-B 模擬経路の入口（シミュレーター�
 | ループしない | 戻った `$PADSB` は SIN-ORCAS が読み捨てる。eNMEA2000 は 30010 に受けたものを送り返さない |
 | 画面の表示 | 模擬の受信部から来たので、地図では模擬の記号（SIDC の simulation）、センテンスモニターでは「受信部 adsb-local（模擬）」 |
 
+## I-3 船・航空機（DDS、ドメイン 20）
+
+2026-12-30 ユーザー指示「DDS対応」「SIN-ORCAS」。I-1 と同じ受信データを、SIN-ORCAS の運用界面のトピックとして出します（`app/dds.py`）。
+SIN-ORCAS 側は外部連携ゲートウェイが `GATEWAY_ENMEA_BUS=dds` で読み、I-1 の代わりに船の台帳へ入れます（I-1 は既定のまま残ります）。
+
+| 項目 | 取り決め |
+|---|---|
+| 型 | `module sinads::ops` の `AisVessel`（キー `mmsi`）と `AircraftState`（キー `icao`）、どちらも `@appendable`。正本は SIN-ORCAS の `backend/aqua_drift/ops_interface/sin_orcas_ops.idl`、写しは `app/sin_orcas_ops.idl` |
+| QoS | RELIABLE・KEEP_LAST 1・TRANSIENT_LOCAL（後から加わった読み手にも今いる船・航空機が届く） |
+| 出す時 | 受けるたびに、その船・機体の最新を 1 件。位置（Type 1・2・3・18・19・27）と静的情報（Type 5・19・24）は船ごとにまとめる |
+| 出さないもの | 自船（`!AIVDO`）、船でない AIS（基地局・航路標識・SAR 機）、チェックサム誤り・解析誤り、別の受信部が受けた同じ文（重複は I-1 にはすべて出る） |
+| 古い文 | 回線断の後に届いた、今の状態より古い文は出さない（I-1 と違い、遅れて届いた文でも新しければ出す） |
+| 破棄 | `DDS_AIS_STALE_SECONDS`（600 秒）受けない船、`DDS_ADSB_STALE_SECONDS`（60 秒）受けない機体は dispose |
+| 時刻 | `time_ns` は受信部の現地の受信時刻（UTC ナノ秒）。船の `position_time_ns` は位置を受けた時刻 |
+| 模擬 | 模擬の受信部（ADS-B模擬経路など）から来たものは `simulated`、受信部の id は `receiver_id`。SIN-ORCAS が送った A/C（ICAO `B0AC..`）も戻る。SIN-ORCAS はこれで本体に届いたことを確かめる |
+| 発見 | 別ホストの間ではマルチキャストを使わない。`CYCLONEDDS_URI` の `Peers` に相手のアドレス、`ExternalNetworkAddress` にこのホストの LAN アドレス、`ParticipantIndex` は 0（UDP 12410・12411。`DDS_BIND` で LAN に出す）。SIN-ORCAS 側も eNMEA2000 のアドレスを `Peers` に書く |
+| 安全 | DDS には接続元の制限がない。ホストのファイアウォールで UDP 12410・12411 を SIN-ORCAS のホストだけに絞る。DDS Security を使う構成では身元 `enmea2000`（2 つのトピックを出すだけ）で参加する（証明書は SIN-ORCAS の `python -m aqua_drift.core.dds_security make` が作る） |
+| 状態 | システム管理画面の構成図「SIN-ORCAS（DDS）」に、ドメイン・読み手の数・配信中の船と航空機の数・配信の量 |
+
+設定（`.env`）:
+
+```sh
+WITH_DDS=1          # Cyclone DDS 入りのイメージを作る（Apple Silicon ではソースからビルドするので初回は数分かかる）
+DDS_DOMAIN=20
+DDS_BIND=0.0.0.0
+CYCLONEDDS_URI=<CycloneDDS><Domain Id="any"><General><AllowMulticast>false</AllowMulticast><ExternalNetworkAddress>192.168.10.10</ExternalNetworkAddress></General><Discovery><ParticipantIndex>0</ParticipantIndex><Peers><Peer Address="192.168.10.20"/></Peers></Discovery></Domain></CycloneDDS>
+```
+
+試験の範囲: 型が IDL の写しと同じ項目・順であること、受信の行から船・航空機の最新を作ること、Cyclone DDS で同じホストの別の参加者へ届き、後から加わった読み手にも届き、古い機体が破棄されること、SIN-ORCAS のゲートウェイの読み手（`aqua_drift.gateway.enmea_dds`）へ届くことを確かめています。
+別ホストの間（Docker のネットワーク・LAN を越える発見）と DDS Security つきの接続は、まだ実機で確かめていません。
+
 ## 時刻
 
 - eNMEA2000 は、受信部が付けた現地の受信時刻（NMEA 4.10 TAGブロック `\c:<UNIX秒>*hh\`）を受信時刻として保存します。A/C は模擬経路の受信部ルータで復調した時刻です。
@@ -60,6 +93,7 @@ SIN-ORCAS が eNMEA2000 の ADS-B 模擬経路の入口（シミュレーター�
 
 ## 変えるとき
 
+I-3 の型を変えるときは、先に SIN-ORCAS の `sin_orcas_ops.idl` を直し（末尾にだけ足す）、その後でこのリポジトリの `app/sin_orcas_ops.idl` と `app/dds.py` に写します。
 ポート・形式・ICAO 番号の範囲を変えるときは、両方のリポジトリのこの文書と `docs/external-gateway.md`（SIN-ORCAS）を同時に直します。
 SIN-ORCAS 側の設定は `GATEWAY_ENMEA_ADDRESS`（既定 `host.docker.internal:10120`）と `GATEWAY_AIRCRAFT_ADDRESS`（既定 `host.docker.internal:30010`）、
 または SIN-ORCAS の外部接続の管理画面の「接続先の設定」です。
