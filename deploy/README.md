@@ -1,7 +1,7 @@
 # 実運用構成（常設のLinux機）
 
 常設のLinux機（Docker Engine）でeNMEA2000を実運用するための起動構成と、自動復旧の仕組みです。
-試験用の `Loop-Back.sh` とは別に使います。検討の経緯は「eNMEA2000 実運用化に向けた検討事項」を参照してください。
+試験用の `Loop-Back.sh` とは別に使います。日々の運用は [運用手順書](../docs/operations.md)、SIN-ORCAS との取り決めは [接続仕様](../docs/icd-sin-orcas.md) を見てください。検討の経緯は「eNMEA2000 実運用化に向けた検討事項」を参照してください。
 
 ## 構成
 
