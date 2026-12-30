@@ -1,5 +1,5 @@
 <!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>システム管理 · NMEA Observatory</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/system.css"></head>
-<body class="system-page"><header><div class="brand">◈ <span>NMEA <b>OBSERVATORY</b></span></div><div class="connection"><i id="light"></i><span id="updated">読み込み中…</span><a class="button" href="/">受信画面へ</a></div></header>
+<body class="system-page"><header><div class="brand">◈ <span>NMEA <b>OBSERVATORY</b></span></div><div class="connection"><i id="light"></i><span id="who"></span><span id="updated">読み込み中…</span><a class="button" href="/">受信画面へ</a></div></header>
 <main>
 <section class="intro"><div><span class="eyebrow">SYSTEM</span><h1>システム管理</h1><p>構成図で各部の稼働状態・通信状態・通信量・DB量を表示します。5秒ごとに更新します。</p></div></section>
 <section class="sys-tiles" aria-label="概要">
@@ -23,6 +23,15 @@
 </section>
 <section class="panel"><div class="panelhead"><h2>コンテナ</h2><span class="tag" id="watchdogNote">監視役</span></div>
   <div class="tablewrap auto"><table><thead><tr><th>名前</th><th>状態</th><th>CPU</th><th>メモリ</th><th>送受信</th><th>自動再起動</th><th>Dockerの表示</th></tr></thead><tbody id="containerRows"></tbody></table></div></section>
+<section class="panel"><div class="panelhead"><h2>受信部の登録</h2><span class="tag">名乗りに使うIDとトークン</span></div>
+  <form id="receiverForm" class="inline-form"><input id="receiverId" required maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" placeholder="受信部ID（例: site-1）"><input id="receiverName" maxlength="120" placeholder="名前（例: 第1受信所）"><select id="receiverKind"><option value="real">実受信部</option><option value="simulated">模擬</option></select><button type="submit">登録してトークンを発行</button></form>
+  <div id="issued" class="issued" hidden><b id="issuedTitle"></b><code id="issuedValue"></code><small>この表示は一度だけです。受信部の .env（AIS_RECEIVER_ENMEA_TOKEN または ADSB_RECEIVER_ENMEA_TOKEN）に書いてください。</small><button type="button" id="issuedClose">閉じる</button></div>
+  <div class="tablewrap auto"><table><thead><tr><th>受信部ID</th><th>名前</th><th>種別</th><th>状態</th><th>登録日時</th><th>操作</th></tr></thead><tbody id="receiverRows"></tbody></table></div></section>
+<section class="panel"><div class="panelhead"><h2>アカウント</h2><span class="tag" id="tokenLogin"></span></div>
+  <p class="panel-note">利用者は受信データの表示・出力と特定船舶の監視ができます。管理者はそれに加えて、受信の開始・停止、データ削除、保存期間、ファイル解析、この画面、アカウント・受信部の管理ができます。</p>
+  <form id="accountForm" class="inline-form"><input id="accountName" required maxlength="32" pattern="[A-Za-z0-9_.\-]{1,32}" placeholder="アカウント名" autocomplete="off"><select id="accountRole"><option value="user">利用者</option><option value="admin">管理者</option></select><input id="accountPassword" type="password" required minlength="10" placeholder="初期パスワード（10文字以上）" autocomplete="new-password"><button type="submit">作成</button></form>
+  <p id="accountError" class="form-error" role="alert"></p>
+  <div class="tablewrap auto"><table><thead><tr><th>アカウント名</th><th>役割</th><th>状態</th><th>作成日時</th><th>操作</th></tr></thead><tbody id="accountRows"></tbody></table></div></section>
 <section class="panel"><div class="panelhead"><h2>障害・接続の履歴</h2><span class="tag" id="eventCount">0件</span></div>
   <div class="tablewrap"><table><thead><tr><th>時刻</th><th>記録元</th><th>対象</th><th>内容</th></tr></thead><tbody id="eventRows"></tbody></table></div></section>
 <footer>時刻はブラウザの現地時刻で表示 · 推移の記録は受信履歴と同じ期間だけ残します · 障害の記録は30日</footer>

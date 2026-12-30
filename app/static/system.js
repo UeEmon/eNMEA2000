@@ -13,7 +13,12 @@ function bytes(n){if(n==null)return '—';const u=['B','KB','MB','GB','TB'];let 
 function num(n,d=0){return n==null?'—':Number(n).toLocaleString(undefined,{maximumFractionDigits:d})}
 function time(s){return s?new Date(s).toLocaleString():'—'}
 function ago(s){if(!s)return '受信なし';const sec=Math.max(0,(Date.now()-new Date(s))/1000);return sec<90?Math.round(sec)+'秒前':sec<5400?Math.round(sec/60)+'分前':Math.round(sec/3600)+'時間前'}
-async function api(url){const r=await fetch(url);if(r.status===401){location.href='/';throw Error('ログインが必要です')}if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
+async function api(url,options={}){const r=await fetch(url,options);if(r.status===401){location.href='/';throw Error('ログインが必要です')}
+  if(r.status===403&&!options.method){denied();throw Error('管理者のみの画面です')}
+  if(!r.ok){const body=await r.json().catch(()=>({}));const d=body.detail;throw Error(typeof d==='string'?d:Array.isArray(d)?d.map(x=>x.msg).join('、'):'HTTP '+r.status)}return r.json()}
+function send(url,method,body){return api(url,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})}
+function denied(){clearInterval(timer);const main=document.querySelector('main');main.replaceChildren();const p=document.createElement('p');p.className='denied';
+  p.textContent='システム管理画面は管理者だけが使えます。';const a=document.createElement('a');a.href='/';a.className='button';a.textContent='受信画面へ';main.append(p,a)}
 
 /* ---- state of each part ---- */
 function container(name){return (latest.watchdog.containers||[]).find(c=>c.name===name)}
@@ -179,10 +184,43 @@ function drawCharts(){if(!hist)return;const css=getComputedStyle(document.body);
   for(const s of [...hist.samples].reverse().slice(0,500)){const tr=document.createElement('tr');cell(tr,time(s.at)+(s.restart?'（再起動）':''));
     cell(tr,num(inOf(s),1));cell(tr,num(s.rates.stored,1));cell(tr,num(outOf(s),1));cell(tr,bytes(s.db_bytes));body.append(tr)}}
 
-async function refresh(){try{latest=await api('/api/system');const list=drawDiagram();drawTiles(list);drawContainers()}
+/* ---- receivers and accounts (administrators) ---- */
+let me=null;
+function button(text,onclick,cls){const b=document.createElement('button');b.type='button';b.textContent=text;if(cls)b.className=cls;b.addEventListener('click',onclick);return b}
+function showIssued(title,value){$('issuedTitle').textContent=title;$('issuedValue').textContent=value;$('issued').hidden=false}
+async function loadReceivers(){const body=$('receiverRows');body.replaceChildren();
+  for(const r of latest?.receivers||[]){const tr=document.createElement('tr');cell(tr,r.id);cell(tr,r.name);cell(tr,r.kind==='simulated'?'模擬':'実受信部');
+    pill(cell(tr,''),receiverState(r),r.connected?(receiverState(r)==='ok'?'✓ 受信中':'! 接続・無信号'):'× 未接続');cell(tr,time(r.created_at));
+    const td=cell(tr,''),box=document.createElement('div');box.className='row-actions';
+    box.append(button('トークン再発行',async()=>{if(!confirm(`${r.id} のトークンを発行し直しますか？今のトークンは使えなくなります。`))return;
+      try{const out=await send('/api/receivers','POST',{id:r.id,name:r.name,kind:r.kind});showIssued(`${r.id} の新しいトークン`,out.token)}catch(e){toast(e.message)}}),
+      button('削除',async()=>{if(!confirm(`${r.id} の登録を削除しますか？この受信部からの受信は受け付けなくなります。`))return;try{await send('/api/receivers/'+encodeURIComponent(r.id),'DELETE');await refresh()}catch(e){toast(e.message)}}));
+    td.append(box);body.append(tr)}
+  if(!(latest?.receivers||[]).length){const tr=document.createElement('tr');cell(tr,'登録された受信部はありません。').colSpan=6;body.append(tr)}}
+async function loadAccounts(){const data=await api('/api/accounts'),body=$('accountRows');body.replaceChildren();
+  $('tokenLogin').textContent=data.token_login?'アクセストークンでのログイン: 有効（アカウントを作ったら TOKEN_LOGIN=off に）':'アクセストークンでのログイン: 停止';
+  for(const a of data.accounts){const tr=document.createElement('tr'),self=me&&a.name===me.name;cell(tr,a.name+(self?'（自分）':''));cell(tr,a.role==='admin'?'管理者':'利用者');
+    pill(cell(tr,''),a.disabled?'off':'ok',a.disabled?'– 停止中':'✓ 有効');cell(tr,time(a.created_at));
+    const td=cell(tr,''),box=document.createElement('div');box.className='row-actions';
+    const act=async(fn)=>{try{await fn();await loadAccounts()}catch(e){toast(e.message)}};
+    if(!self)box.append(button(a.role==='admin'?'利用者にする':'管理者にする',()=>act(()=>send('/api/accounts/'+encodeURIComponent(a.name),'PUT',{role:a.role==='admin'?'user':'admin'}))),
+      button(a.disabled?'再開':'停止',()=>act(()=>send('/api/accounts/'+encodeURIComponent(a.name),'PUT',{disabled:!a.disabled}))));
+    box.append(button('パスワード再設定',()=>{const pw=prompt(`${a.name} の新しいパスワード（10文字以上）`);if(pw)act(()=>send('/api/accounts/'+encodeURIComponent(a.name),'PUT',{password:pw}))}));
+    if(!self)box.append(button('削除',()=>{if(confirm(`${a.name} を削除しますか？`))act(()=>send('/api/accounts/'+encodeURIComponent(a.name),'DELETE'))}));
+    td.append(box);body.append(tr)}}
+$('receiverForm').addEventListener('submit',async e=>{e.preventDefault();try{const out=await send('/api/receivers','POST',{id:$('receiverId').value.trim(),name:$('receiverName').value.trim(),kind:$('receiverKind').value});
+  showIssued(`${out.id} のトークン`,out.token);$('receiverForm').reset();await refresh()}catch(err){toast(err.message)}});
+$('issuedClose').addEventListener('click',()=>{$('issued').hidden=true;$('issuedValue').textContent=''});
+$('accountForm').addEventListener('submit',async e=>{e.preventDefault();$('accountError').textContent='';
+  try{await send('/api/accounts','POST',{name:$('accountName').value.trim(),role:$('accountRole').value,password:$('accountPassword').value});$('accountForm').reset();await loadAccounts()}
+  catch(err){$('accountError').textContent=err.message}});
+
+async function refresh(){try{latest=await api('/api/system');const list=drawDiagram();drawTiles(list);drawContainers();loadReceivers()}
   catch(err){$('light').className='';$('updated').textContent='更新できません: '+err.message}}
 async function refreshHistory(){try{hist=await api('/api/system/history?hours='+hours);drawCharts();drawEvents()}catch(err){toast(err.message)}}
 document.querySelectorAll('.ranges button').forEach(b=>b.addEventListener('click',()=>{hours=Number(b.dataset.hours);
   document.querySelectorAll('.ranges button').forEach(o=>o.setAttribute('aria-pressed',String(o===b)));refreshHistory()}));
 let resize=null;addEventListener('resize',()=>{clearTimeout(resize);resize=setTimeout(drawCharts,150)});
-refresh();refreshHistory();timer=setInterval(refresh,5000);setInterval(refreshHistory,60000);
+(async()=>{try{me=await api('/api/me')}catch{return}if(me.role!=='admin'){denied();return}
+  $('who').textContent=me.setup_token?'アクセストークン（管理者）':`${me.name}（管理者）`;
+  refresh();refreshHistory();loadAccounts().catch(e=>toast(e.message));timer=setInterval(refresh,5000);setInterval(refreshHistory,60000)})();

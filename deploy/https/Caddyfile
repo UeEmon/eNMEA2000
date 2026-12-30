@@ -1,0 +1,22 @@
+# HTTPS in front of the main app (deploy/compose.app.yaml, service https).
+# HTTPS_SITES: the names and addresses people type (deploy/production.sh fills in this host's name and address);
+#              https://localhost is always served (the healthcheck uses it), so do not list it.
+# HTTPS_TLS:   "internal" = certificates from Caddy's own local CA (export its root with deploy/production.sh status),
+#              or "/certs/cert.pem /certs/key.pem" for certificates you bring (put them in deploy/https/certs/).
+{
+	admin off
+	auto_https disable_redirects
+	default_sni {$HTTPS_DEFAULT_SNI:localhost}
+	skip_install_trust
+}
+
+https://localhost, {$HTTPS_SITES:https://127.0.0.1} {
+	tls {$HTTPS_TLS:internal}
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Frame-Options "DENY"
+		-Server
+	}
+	reverse_proxy app:80
+}

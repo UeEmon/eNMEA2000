@@ -12,6 +12,8 @@ jobs:
   production:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      HTTPS_PORT: '18443'       # 443 may be taken on the hosted runner; production.sh and smoke.py read it
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s ais/receiver/tests
@@ -28,7 +30,7 @@ jobs:
           EOF
       - run: bash deploy/production.sh
       - run: bash deploy/production.sh status
-      # A/C like SIN-ORCAS -> main raw output, a hung container restarted by the watchdog, reception resumed.
+      # A/C like SIN-ORCAS -> main raw output, HTTPS, a hung container restarted by the watchdog, reception resumed.
       - run: python3 deploy/smoke.py
       - run: bash deploy/production.sh status
         if: always()

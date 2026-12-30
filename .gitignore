@@ -6,3 +6,5 @@ __pycache__/
 *.zip
 web/node_modules/
 app/static/cesium/
+deploy/https/certs/*.pem
+deploy/https-root.crt

@@ -712,3 +712,82 @@ def test_system_screen_api(client):
     hist=c.get('/api/system/history?hours=1').json()
     assert hist['hours']==1 and any(e['kind']=='started' for e in hist['events'])
     assert c.get('/api/system/history?hours=0').status_code==422
+
+
+def _session(main, name, password):
+    from fastapi.testclient import TestClient
+    other = TestClient(main.app)
+    r = other.post('/api/login', json={'name': name, 'password': password})
+    return other, r
+
+
+def test_admins_and_users(client, monkeypatch):
+    c,main,_=client;login(c)
+    assert c.get('/api/me').json()['role']=='admin' and c.get('/api/me').json()['setup_token'] is True
+    assert c.post('/api/accounts',json={'name':'viewer','role':'user','password':'short'}).status_code==422
+    assert c.post('/api/accounts',json={'name':'viewer','role':'user','password':'viewer-password'}).status_code==201
+    assert c.post('/api/accounts',json={'name':'viewer','role':'user','password':'viewer-password'}).status_code==409
+    assert 'password_hash' not in c.get('/api/accounts').json()['accounts'][0]
+    user,r=_session(main,'viewer','viewer-password')
+    assert r.status_code==200 and r.json()['role']=='user'
+    assert user.get('/api/me').json()['role_label']=='利用者'
+    assert user.get('/api/events').status_code==200 and user.get('/api/stats').status_code==200
+    assert user.get('/api/export/jsonl').status_code==200
+    assert user.post('/api/watchlist',json={'mmsi':'431999001','name':'利用者の登録','notes':''}).status_code==201
+    for method,path in [('post','/api/udp/stop'),('put','/api/retention'),('delete','/api/data'),('post','/api/files'),
+                        ('get','/api/system'),('get','/api/accounts'),('get','/api/receivers'),('post','/api/receivers')]:
+        assert getattr(user,method)(path).status_code==403,(method,path)
+    with user.websocket_connect('/ws') as ws: assert ws.receive_json()['type']=='hello'
+    # A changed password ends the earlier sessions.
+    assert user.post('/api/me/password',json={'current':'wrong','new':'viewer-password-2'}).status_code==400
+    old=user.cookies.get('session')
+    assert user.post('/api/me/password',json={'current':'viewer-password','new':'viewer-password-2'}).status_code==200
+    assert user.get('/api/me').status_code==200
+    from fastapi.testclient import TestClient
+    stale=TestClient(main.app);stale.cookies.set('session',old)
+    assert stale.get('/api/me').status_code==401
+    # Disabled by an administrator: signed out at once, cannot sign in.
+    assert c.put('/api/accounts/viewer',json={'disabled':True}).status_code==200
+    assert user.get('/api/me').status_code==401
+    assert _session(main,'viewer','viewer-password-2')[1].status_code==401
+    assert c.put('/api/accounts/viewer',json={'disabled':False,'role':'admin'}).status_code==200
+    promoted,r=_session(main,'viewer','viewer-password-2')
+    assert r.json()['role']=='admin' and promoted.get('/api/system').status_code==200
+    events=[e['kind'] for e in c.get('/api/system/history?hours=1').json()['events']]
+    assert 'account_changed' in events and 'login_failed' in events
+    main.state.login_failures.clear()
+
+
+def test_receivers_from_the_screen(client):
+    c,main,_=client;login(c)
+    r=c.post('/api/receivers',json={'id':'site-9','name':'第9受信所','kind':'real'})
+    assert r.status_code==201 and len(r.json()['token'])>=32
+    from app.receivers import token_hash
+    assert main.state.store.receiver('site-9')['token_hash']==token_hash(r.json()['token'])
+    assert c.post('/api/receivers',json={'id':'bad id'}).status_code==422
+    assert c.delete('/api/receivers/site-9').status_code==200 and c.delete('/api/receivers/site-9').status_code==404
+
+
+def test_without_the_setup_token(client, monkeypatch):
+    c,main,_=client;login(c)
+    c.post('/api/accounts',json={'name':'boss','role':'admin','password':'boss-password'})
+    for a in main.state.store.accounts():
+        if a['role']=='admin' and a['name']!='boss': main.state.store.delete_account(a['name'])
+    main.forget_accounts()
+    monkeypatch.setattr(main,'TOKEN_LOGIN','off')
+    assert c.get('/api/me').status_code==401                                  # setup-token sessions end
+    r=c.post('/api/login',json={'token':'test-token-with-at-least-24-chars'})
+    assert r.status_code==401 and 'アカウント' in r.json()['detail']
+    boss,r=_session(main,'boss','boss-password');assert r.status_code==200
+    assert boss.put('/api/accounts/boss',json={'role':'user'}).status_code==400   # not yourself
+    assert boss.delete('/api/accounts/boss').status_code==400
+    main.state.login_failures.clear()
+
+
+def test_sign_in_failures_are_limited(client):
+    c,main,_=client
+    main.state.login_failures.clear()
+    for _ in range(5): assert c.post('/api/login',json={'name':'nobody','password':'x'*12}).status_code==401
+    assert c.post('/api/login',json={'token':'test-token-with-at-least-24-chars'}).status_code==429
+    main.state.login_failures.clear()
+    login(c)

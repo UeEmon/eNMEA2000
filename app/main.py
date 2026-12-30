@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
 from .parser import AdsbDuplicateFilter, AisDuplicateFilter, Decoder, SENTENCE, utcnow
-from . import receivers
+from . import accounts, receivers
 from .store import Store, WatchConflict
 from .relay import RawRelay, avr_line, parse_destinations, raw_line
 from .system import SystemMonitor
@@ -54,6 +54,13 @@ ADSB_DEDUP_SECONDS = float(os.getenv('ADSB_DEDUP_SECONDS', '10'))
 RECEIVER_AUTH = os.getenv('RECEIVER_AUTH', 'off').strip().lower()
 if RECEIVER_AUTH not in ('off', 'required'): raise RuntimeError('RECEIVER_AUTH must be off or required')
 HELLO_TIMEOUT = float(os.getenv('RECEIVER_HELLO_TIMEOUT', '10'))
+# The setup token signs in as an administrator while on; turn it off once an administrator account exists.
+TOKEN_LOGIN = os.getenv('TOKEN_LOGIN', 'on').strip().lower()
+if TOKEN_LOGIN not in ('on', 'off'): raise RuntimeError('TOKEN_LOGIN must be on or off')
+LOGIN_FAILURES, LOGIN_WINDOW = 5, 300.0     # sign-in failures per address before it is refused for the window
+# Users (利用者) may read, export and keep the watchlist; everything else under /api/ is for administrators.
+ADMIN_READS = ('/api/system', '/api/accounts', '/api/receivers')
+USER_WRITES = ('/api/watchlist', '/api/logout', '/api/me/password')
 # System screen: the watchdog's status API (deploy/), and how long the per-minute samples are kept.
 WATCHDOG_URL = os.getenv('WATCHDOG_URL', '').strip()
 SYSTEM_HISTORY_HOURS = float(os.getenv('SYSTEM_HISTORY_HOURS', os.getenv('RETENTION_HOURS', '72')))
@@ -76,6 +83,8 @@ class Runtime:
                         'avr_frames':0, 'avr_rejected':0, 'receiver_rejected':0, 'udp_refused':0, 'stored':0}
         self.started_at = utcnow()
         self.monitor = None
+        self.login_failures = {}    # address -> times of failed sign-ins
+        self.account_cache = (0.0, {})
         self.enabled = True
         self.transport = None
         self.tcp_server = None
@@ -354,16 +363,41 @@ async def retention_loop():
 
 app = FastAPI(title='NMEA Observatory', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-def signed_session():
-    payload = str(int(time.time()) + 12*3600) + ':' + secrets.token_hex(12)
-    return payload + ':' + hmac.new(TOKEN.encode(), payload.encode(), hashlib.sha256).hexdigest()
+def sign(payload): return hmac.new(TOKEN.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
-def authorized(cookie):
+def signed_session(name, ver):
+    payload = f'{int(time.time()) + 12*3600}:{name}:{ver}:{secrets.token_hex(12)}'
+    return payload + ':' + sign(payload)
+
+def account_map():
+    """Accounts with hashes, re-read at most every 5 s (the CLI may change them from another process)."""
+    at, cached = state.account_cache
+    if time.monotonic() - at > 5:
+        cached = {a['name']: a for a in state.store.accounts(with_hashes=True)}
+        state.account_cache = (time.monotonic(), cached)
+    return cached
+
+def forget_accounts(): state.account_cache = (0.0, {})
+
+def session_of(cookie):
+    """{'name', 'role'} of a valid session cookie, else None. A changed password, role or state ends it."""
     try:
-        exp, nonce, signature = cookie.split(':')
-        expected = hmac.new(TOKEN.encode(), f'{exp}:{nonce}'.encode(), hashlib.sha256).hexdigest()
-        return int(exp) > time.time() and hmac.compare_digest(signature, expected)
-    except (ValueError, AttributeError): return False
+        exp, name, ver, nonce, signature = cookie.split(':')
+        if int(exp) <= time.time() or not hmac.compare_digest(signature, sign(f'{exp}:{name}:{ver}:{nonce}')): return None
+    except (ValueError, AttributeError): return None
+    if name == accounts.TOKEN_USER: return {'name': name, 'role': 'admin'} if TOKEN_LOGIN == 'on' else None
+    account = account_map().get(name)
+    if not account or account['disabled'] or accounts.version(account) != ver: return None
+    return {'name': name, 'role': account['role']}
+
+def authorized(cookie): return session_of(cookie) is not None
+
+def needs_admin(method, path):
+    if method in ('GET', 'HEAD'): return path.startswith(ADMIN_READS)
+    return not path.startswith(USER_WRITES)
+
+def system_event(kind, subject, message):
+    if state.monitor: state.monitor.event(kind, subject, message)
 
 def origin_ok(headers):
     origin = headers.get('origin')
@@ -392,7 +426,11 @@ class WatchVessel(BaseModel):
 @app.middleware('http')
 async def access(request, call_next):
     if request.url.path.startswith('/api/') and request.url.path != '/api/login':
-        if not authorized(request.cookies.get('session')): return JSONResponse({'detail':'ログインが必要です'}, 401)
+        session = session_of(request.cookies.get('session'))
+        if not session: return JSONResponse({'detail':'ログインが必要です'}, 401)
+        if needs_admin(request.method, request.url.path) and session['role'] != 'admin':
+            return JSONResponse({'detail':'管理者のみの操作です'}, 403)
+        request.state.session = session
     if request.method not in ('GET','HEAD','OPTIONS') and not origin_ok(request.headers):
         return JSONResponse({'detail':'Origin mismatch'},403)
     response = await call_next(request)
@@ -418,13 +456,138 @@ async def ready():
 
 @app.post('/api/login')
 async def login(request: Request):
+    """{'name', 'password'} for an account, or {'token'} (the setup token, as an administrator) while TOKEN_LOGIN=on."""
+    ip = request.client.host if request.client else '?'
+    now = time.time()
+    failures = [t for t in state.login_failures.get(ip, []) if now - t < LOGIN_WINDOW]
+    if len(failures) >= LOGIN_FAILURES:
+        raise HTTPException(429, f'ログインの失敗が続いたため、{LOGIN_WINDOW/60:.0f}分間受け付けません')
     data = await request.json()
-    if not hmac.compare_digest(str(data.get('token','')), TOKEN):
+    name = str(data.get('name') or '').strip()
+    session = None
+    if name:
+        account = await asyncio.to_thread(state.store.account, name)
+        if account and not account['disabled'] and await asyncio.to_thread(
+                accounts.verify_password, account['password_hash'], str(data.get('password') or '')):
+            session, role = signed_session(name, accounts.version(account)), account['role']
+    elif TOKEN_LOGIN == 'on' and hmac.compare_digest(str(data.get('token','')), TOKEN):
+        session, role = signed_session(accounts.TOKEN_USER, '-'), 'admin'
+    if not session:
+        state.login_failures[ip] = failures + [now]
+        system_event('login_failed', name or 'アクセストークン', f'ログインに失敗しました（{ip}）')
         await asyncio.sleep(0.3)
-        raise HTTPException(401, 'トークンが違います')
-    response = JSONResponse({'ok':True})
-    response.set_cookie('session', signed_session(), httponly=True, secure=SECURE, samesite='strict', max_age=43200)
+        if not name and TOKEN_LOGIN == 'off': raise HTTPException(401, 'アクセストークンでのログインは止めています。アカウントでログインしてください')
+        raise HTTPException(401, 'アカウント名またはパスワードが違います' if name else 'トークンが違います')
+    state.login_failures.pop(ip, None)
+    response = JSONResponse({'ok':True, 'name':name or accounts.TOKEN_USER, 'role':role})
+    response.set_cookie('session', session, httponly=True, secure=SECURE, samesite='strict', max_age=43200)
     return response
+
+@app.get('/api/me')
+async def me(request: Request):
+    s = request.state.session
+    return {**s, 'role_label': accounts.ROLE_LABEL[s['role']], 'token_login': TOKEN_LOGIN == 'on',
+            'setup_token': s['name'] == accounts.TOKEN_USER}
+
+class PasswordChange(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(max_length=200)
+
+@app.post('/api/me/password')
+async def change_password(request: Request, payload: PasswordChange):
+    name = request.state.session['name']
+    account = await asyncio.to_thread(state.store.account, name)
+    if not account: raise HTTPException(400, 'アクセストークンでのログインにはパスワードがありません')
+    if not await asyncio.to_thread(accounts.verify_password, account['password_hash'], payload.current):
+        raise HTTPException(400, '今のパスワードが違います')
+    try: accounts.check_password(payload.new)
+    except ValueError as e: raise HTTPException(422, str(e))
+    await asyncio.to_thread(state.store.set_account, name, password_hash=accounts.hash_password(payload.new))
+    forget_accounts()
+    system_event('account_changed', name, 'パスワードを変更しました')
+    updated = await asyncio.to_thread(state.store.account, name)
+    response = JSONResponse({'ok':True})
+    response.set_cookie('session', signed_session(name, accounts.version(updated)), httponly=True, secure=SECURE,
+                        samesite='strict', max_age=43200)
+    return response
+
+class AccountIn(BaseModel):
+    name: str = Field(max_length=32)
+    role: str = Field(pattern='^(admin|user)$')
+    password: str = Field(max_length=200)
+
+class AccountChange(BaseModel):
+    role: str | None = Field(None, pattern='^(admin|user)$')
+    password: str | None = Field(None, max_length=200)
+    disabled: bool | None = None
+
+@app.get('/api/accounts')
+async def account_list(): return {'accounts': await asyncio.to_thread(state.store.accounts), 'token_login': TOKEN_LOGIN == 'on'}
+
+@app.post('/api/accounts', status_code=201)
+async def account_create(request: Request, payload: AccountIn):
+    try: accounts.check_name(payload.name); accounts.check_password(payload.password)
+    except ValueError as e: raise HTTPException(422, str(e))
+    if await asyncio.to_thread(state.store.account, payload.name): raise HTTPException(409, 'そのアカウント名は使われています')
+    await asyncio.to_thread(state.store.set_account, payload.name, payload.role, accounts.hash_password(payload.password))
+    forget_accounts()
+    system_event('account_changed', payload.name, f"{accounts.ROLE_LABEL[payload.role]}として作成しました（{request.state.session['name']}）")
+    return await asyncio.to_thread(state.store.account_public, payload.name)
+
+def keeps_an_admin(name, role=None, disabled=None, delete=False):
+    """Without the setup token, one enabled administrator account must remain."""
+    if TOKEN_LOGIN == 'on': return True
+    admins = [a for a in state.store.accounts() if a['role'] == 'admin' and not a['disabled']]
+    if [a['name'] for a in admins] != [name]: return True
+    return not (delete or role == 'user' or disabled)
+
+@app.put('/api/accounts/{name}')
+async def account_change(request: Request, name: str, payload: AccountChange):
+    if not await asyncio.to_thread(state.store.account, name): raise HTTPException(404, 'アカウントがありません')
+    if name == request.state.session['name'] and (payload.role == 'user' or payload.disabled):
+        raise HTTPException(400, '自分自身を利用者にしたり停止したりはできません')
+    if not await asyncio.to_thread(keeps_an_admin, name, payload.role, payload.disabled):
+        raise HTTPException(400, '最後の管理者です。先に別の管理者を作ってください')
+    if payload.password is not None:
+        try: accounts.check_password(payload.password)
+        except ValueError as e: raise HTTPException(422, str(e))
+    await asyncio.to_thread(state.store.set_account, name, payload.role,
+                            accounts.hash_password(payload.password) if payload.password else None, payload.disabled)
+    forget_accounts()
+    changes = [w for w, on in [(f'役割を{accounts.ROLE_LABEL.get(payload.role, "")}に', payload.role),
+                                ('パスワードを再設定', payload.password), ('停止' if payload.disabled else '再開', payload.disabled is not None)] if on]
+    system_event('account_changed', name, '、'.join(changes) + f"しました（{request.state.session['name']}）")
+    return await asyncio.to_thread(state.store.account_public, name)
+
+@app.delete('/api/accounts/{name}')
+async def account_delete(request: Request, name: str):
+    if name == request.state.session['name']: raise HTTPException(400, '自分自身は削除できません')
+    if not await asyncio.to_thread(keeps_an_admin, name, delete=True):
+        raise HTTPException(400, '最後の管理者です。先に別の管理者を作ってください')
+    if not await asyncio.to_thread(state.store.delete_account, name): raise HTTPException(404, 'アカウントがありません')
+    forget_accounts()
+    system_event('account_changed', name, f"削除しました（{request.state.session['name']}）")
+    return {'ok': True}
+
+class ReceiverIn(BaseModel):
+    id: str = Field(max_length=32)
+    name: str = Field('', max_length=120)
+    kind: str = Field('real', pattern='^(real|simulated)$')
+
+@app.post('/api/receivers', status_code=201)
+async def receiver_register(request: Request, payload: ReceiverIn):
+    """Register a receiver (or issue a new token for it): the token is shown only in this answer."""
+    if not receivers.ID_RE.fullmatch(payload.id): raise HTTPException(422, '受信部IDは英数字・-・_ の32文字以内です')
+    token = secrets.token_urlsafe(32)
+    await asyncio.to_thread(state.store.set_receiver, payload.id, payload.name or payload.id, payload.kind, receivers.token_hash(token))
+    system_event('receiver_registered', payload.id, f"受信部を登録し、トークンを発行しました（{request.state.session['name']}）")
+    return {'id': payload.id, 'token': token}
+
+@app.delete('/api/receivers/{receiver_id}')
+async def receiver_remove(request: Request, receiver_id: str):
+    if not await asyncio.to_thread(state.store.delete_receiver, receiver_id): raise HTTPException(404, '登録されていません')
+    system_event('receiver_removed', receiver_id, f"受信部の登録を削除しました（{request.state.session['name']}）")
+    return {'ok': True}
 
 @app.post('/api/logout')
 async def logout():
@@ -702,13 +865,13 @@ async def export(fmt:str, source:str|None=None, mmsi:str|None=None,
 
 @app.websocket('/ws')
 async def ws(socket: WebSocket):
-    if not authorized(socket.cookies.get('session')) or not origin_ok(socket.headers):
+    if not session_of(socket.cookies.get('session')) or not origin_ok(socket.headers):
         await socket.close(code=1008); return
     await socket.accept()
     q=asyncio.Queue(maxsize=32); state.clients.add(q)
     try:
         await socket.send_json({'type':'hello'})
-        while authorized(socket.cookies.get('session')):
+        while session_of(socket.cookies.get('session')):
             try: msg=await asyncio.wait_for(q.get(),15)
             except asyncio.TimeoutError: msg={'type':'heartbeat'}
             await asyncio.wait_for(socket.send_json(msg),10)

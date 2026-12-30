@@ -104,7 +104,12 @@ def configure(stage):
             return json.load(response)
 
     if stage == 'main':
-        api('login', {'token': os.environ['APP_TOKEN']})
+        # The session cookie is Secure-only behind HTTPS (deploy/), so pass it back by hand over local HTTP.
+        login = urllib.request.Request(f'http://127.0.0.1:{port}/api/login', headers=headers,
+                                       data=json.dumps({'token': os.environ['APP_TOKEN']}).encode())
+        with urllib.request.urlopen(login, timeout=20) as response:
+            cookie = response.headers.get('Set-Cookie', '').split(';', 1)[0]
+        headers['Cookie'] = cookie
         api('udp/start', {})
     elif stage == 'emulator':
         api('output', {'protocol': 'tcp', 'host': 'host.docker.internal', 'port': 10113})
