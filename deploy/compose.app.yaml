@@ -1,14 +1,45 @@
-# Production layout: the main app (root compose.yaml) also joins the network it shares with the watchdog,
-# so its system screen (/system) can read the containers' state and the restart records. deploy/production.sh
-# creates the network and uses this file together with the root compose.yaml.
+# Production layout, used with the root compose.yaml by deploy/production.sh:
+# - the main app also joins the network it shares with the watchdog, so its system screen (/system) can read the
+#   containers' state and the restart records;
+# - HTTPS: Caddy answers on ${HTTPS_PORT:-443} and passes requests to the main app; the plain HTTP port 18081 is
+#   then kept to this host (WEB_BIND=127.0.0.1, set by deploy/production.sh) and session cookies are Secure-only.
 services:
   app:
     environment:
       WATCHDOG_URL: http://enmea-watchdog:8099
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
     networks:
       default:
       link:
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on:
+      app: {condition: service_healthy}
+    environment:
+      HTTPS_SITES: ${HTTPS_SITES:-https://127.0.0.1}
+      HTTPS_DEFAULT_SNI: ${HTTPS_DEFAULT_SNI:-localhost}
+      HTTPS_TLS: ${HTTPS_TLS:-internal}
+    ports:
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443/tcp"
+    volumes:
+      - ./deploy/https/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/https/certs:/certs:ro
+      - https-data:/data
+      - https-config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://localhost/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 networks:
   link:
     name: enmea-ops-link
     external: true
+volumes:
+  https-data:
+  https-config:

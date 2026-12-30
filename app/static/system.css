@@ -58,3 +58,8 @@
 .pill.ok{color:var(--good);background:#0f2e1d}.pill.warn{color:var(--warning);background:#3a3220}.pill.bad{color:#ff9d9d;background:#46262a}.pill.off{color:var(--muted);background:#1d2b3c}
 @media(max-width:1100px){.sys-tiles{grid-template-columns:repeat(3,1fr)}.charts{grid-template-columns:1fr}}
 @media(max-width:600px){.sys-tiles{grid-template-columns:repeat(2,1fr)}}
+.inline-form{display:flex;gap:8px;flex-wrap:wrap;padding:14px 20px}.inline-form input,.inline-form select,.inline-form button{font-size:12px;padding:7px 10px}.inline-form input{min-width:180px}
+.panel-note{font-size:12px;padding:12px 20px 0}.form-error{color:#ffac9d;font-size:12px;padding:0 20px}
+.issued{margin:0 20px 14px;padding:12px 14px;border:1px solid var(--warning);border-radius:8px;display:grid;gap:6px}.issued code{font-size:13px;word-break:break-all;color:var(--text);user-select:all}.issued button{justify-self:start;font-size:12px;padding:5px 10px}
+.row-actions{display:flex;gap:6px}.row-actions button{font-size:11px;padding:3px 8px}
+.denied{padding:40px 20px;text-align:center}

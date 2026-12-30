@@ -20,7 +20,7 @@ services:
       APP_TOKEN: ${APP_TOKEN:?Run setup first}
       DATABASE_URL: postgresql+psycopg://nmea:${POSTGRES_PASSWORD:?Run setup first}@db:5432/nmea
       DATA_DIR: /data
-      COOKIE_SECURE: "false"
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       UDP_ALLOW_CIDRS: ${UDP_ALLOW_CIDRS:-}
       RAW_OUT_PORT: "10120"
       RAW_OUT_UDP: ${RAW_OUT_UDP:-}

@@ -36,6 +36,11 @@ class Store:
             Column('name', String(120), nullable=False), Column('kind', String(16), nullable=False),
             Column('token_hash', String(64), nullable=False), Column('created_at', String(40), nullable=False),
             Column('updated_at', String(40), nullable=False))
+        # 管理者・利用者 (app.accounts). Only scrypt hashes of the passwords are kept.
+        self.account_table = Table('accounts', meta, Column('name', String(32), primary_key=True),
+            Column('role', String(8), nullable=False), Column('password_hash', String(200), nullable=False),
+            Column('disabled', Integer, nullable=False, default=0), Column('created_at', String(40), nullable=False),
+            Column('updated_at', String(40), nullable=False))
         # System screen: one sample of the counters per minute, and what happened (connections, failures).
         self.samples = Table('system_samples', meta, Column('id', Integer, primary_key=True),
             Column('at', String(40), nullable=False, index=True), Column('payload', Text, nullable=False))
@@ -74,6 +79,42 @@ class Store:
     def delete_receiver(self, receiver_id):
         with self.engine.begin() as c:
             return c.execute(self.receiver_table.delete().where(self.receiver_table.c.id == receiver_id)).rowcount > 0
+
+    def accounts(self, with_hashes=False):
+        cols = [c for c in self.account_table.c if with_hashes or c.name != 'password_hash']
+        with self.engine.connect() as c:
+            return [dict(r._mapping, disabled=bool(r.disabled))
+                    for r in c.execute(select(*cols).order_by(self.account_table.c.name))]
+
+    def account(self, name):
+        with self.engine.connect() as c:
+            row = c.execute(select(self.account_table).where(self.account_table.c.name == name)).first()
+        return dict(row._mapping, disabled=bool(row.disabled)) if row else None
+
+    def account_public(self, name):
+        account = self.account(name)
+        if account: account.pop('password_hash')
+        return account
+
+    def set_account(self, name, role=None, password_hash=None, disabled=None):
+        """Create (role and password_hash required) or change the given fields of an account."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self.engine.begin() as c:
+            old = c.execute(select(self.account_table).where(self.account_table.c.name == name)).first()
+            if old is None:
+                if not role or not password_hash: raise KeyError(name)
+                c.execute(self.account_table.insert().values(name=name, role=role, password_hash=password_hash,
+                                                             disabled=int(bool(disabled)), created_at=now, updated_at=now))
+                return
+            values = {'updated_at': now}
+            if role: values['role'] = role
+            if password_hash: values['password_hash'] = password_hash
+            if disabled is not None: values['disabled'] = int(bool(disabled))
+            c.execute(self.account_table.update().where(self.account_table.c.name == name).values(**values))
+
+    def delete_account(self, name):
+        with self.engine.begin() as c:
+            return c.execute(self.account_table.delete().where(self.account_table.c.name == name)).rowcount > 0
 
     def add(self, rows):
         with self.engine.begin() as c:

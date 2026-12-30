@@ -62,11 +62,45 @@ bash deploy/production.sh status     # 状態と監視役の記録
 bash deploy/production.sh stop       # 停止（コンテナ・保存データは保持）
 ```
 
-5. 起動時に自動で立ち上がるようにします。
+5. 最初の管理者アカウントを作り、画面を開く端末にHTTPSのルート証明書を入れます（次節）。
+6. 起動時に自動で立ち上がるようにします。
 
 ```bash
 sudo bash deploy/install-systemd.sh
 ```
+
+## アカウントとHTTPS
+
+画面には**管理者**と**利用者**のアカウントで入ります。
+
+| | 利用者 | 管理者 |
+|---|---|---|
+| 地図・センテンス・航跡の表示、GeoJSON/JSONL/原文の出力 | ○ | ○ |
+| 特定船舶の監視リスト | ○ | ○ |
+| 受信の開始・停止、保存データ削除、保存期間設定、ファイル解析 | | ○ |
+| システム管理画面（`/system`）、アカウント・受信部の管理 | | ○ |
+
+```bash
+# 最初の管理者（パスワードを1度だけ表示します。--password-stdin で標準入力から渡すこともできます）
+docker compose -p nmea-observatory exec app python -m app.accounts set ops --role admin
+docker compose -p nmea-observatory exec app python -m app.accounts list
+```
+
+2人目以降は、システム管理画面の「アカウント」で作れます（役割の変更、停止、パスワード再設定、削除も）。
+利用者は自分のパスワードを受信画面の「パスワード変更」で変えられます。パスワードを変えたり停止したりすると、そのアカウントの他のログインはすぐに切れます。
+同じ接続元からログインに5回失敗すると5分間受け付けず、失敗はシステム管理画面の履歴に残ります。
+
+セットアップのアクセストークン（`.env` の `APP_TOKEN`）でも管理者として入れます。管理者アカウントを作ったら、
+`.env` に `TOKEN_LOGIN=off` を書いて `bash deploy/production.sh` を再実行し、止めてください。
+
+**HTTPS**：この構成では Caddy（`deploy/compose.app.yaml` の `https`）が TCP 443（`HTTPS_PORT`）で受け、本体へ渡します。
+HTTP 18081 はこのホストからだけ使えるようになり、ログインのCookieはHTTPSでしか送られません。
+
+- 証明書は既定で Caddy の内部CAが発行します。起動時にルート証明書を `deploy/https-root.crt` に取り出すので、
+  画面を開くPC・iPadに「信頼するルート証明書」として入れてください（入れるまではブラウザが警告を出します）。
+- 名前・アドレスは既定でこのホストのアドレスとホスト名です。別の名前で開くときは `HTTPS_SITES=https://enmea.local, https://192.168.10.5` のように書きます。
+- 組織の証明書を使うときは `deploy/https/certs/` に `cert.pem`・`key.pem` を置き、`HTTPS_TLS=/certs/cert.pem /certs/key.pem` を書きます。
+- HTTPSを使わない場合は `HTTPS=off`（Cookieも通常に戻ります。LANで使うなら `WEB_BIND=0.0.0.0`）。
 
 ## システム管理画面
 

@@ -36,12 +36,13 @@ case "$action" in
     phase='停止'
     ops stop || true
     adsb stop || true
-    compose_in . stop
+    COMPOSE_PROFILES=https main stop
     printf '停止しました（コンテナと保存データは保持しています）。\n'
     exit 0 ;;
   status)
     phase='状態の確認'
-    for p in . adsb; do compose_in "$p" ps; done
+    COMPOSE_PROFILES=https main ps
+    adsb ps
     ops ps
     port="$(env_value WATCHDOG_PORT 8099)"
     if command -v python3 >/dev/null; then
@@ -88,6 +89,24 @@ RETENTION_HOURS="$(env_value RETENTION_HOURS 72)"
 # Only receivers registered with an ID and token are read (python -m app.receivers); UDP input is refused.
 RECEIVER_AUTH="$(env_value RECEIVER_AUTH required)"
 export RECEIVER_AUTH
+# HTTPS (deploy/compose.app.yaml, Caddy): on unless HTTPS=off. The plain HTTP port 18081 then stays on this host.
+HTTPS="$(env_value HTTPS on)"
+HTTPS_PORT="$(env_value HTTPS_PORT 443)"
+host_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+if [ "$HTTPS" = on ]; then
+  export COMPOSE_PROFILES=https
+  sites="https://${host_ip:-127.0.0.1}"     # https://localhost is always served as well (deploy/https/Caddyfile)
+  host_name="$(hostname 2>/dev/null || true)"
+  [ -z "$host_name" ] || [ "$host_name" = localhost ] || sites="$sites, https://$host_name"
+  WEB_BIND="$(env_value WEB_BIND 127.0.0.1)"
+  HTTPS_SITES="$(env_value HTTPS_SITES "$sites")"
+  HTTPS_DEFAULT_SNI="$(env_value HTTPS_DEFAULT_SNI "${host_ip:-localhost}")"
+  COOKIE_SECURE=true
+  export WEB_BIND HTTPS_SITES HTTPS_DEFAULT_SNI COOKIE_SECURE
+else
+  COOKIE_SECURE="$(env_value COOKIE_SECURE false)"
+  export COOKIE_SECURE
+fi
 TCP_HOST_PORT="$(env_value TCP_HOST_PORT 10111)"
 ENMEA_TARGET="${ENMEA_TARGET:-host.docker.internal:$TCP_HOST_PORT}"
 export RETENTION_HOURS TCP_HOST_PORT ENMEA_TARGET
@@ -137,8 +156,28 @@ phase='監視役の起動'
 printf '\n起動中: 監視役（watchdog）\n'
 ops up -d --build --wait
 
+if [ "$HTTPS" = on ] && [ "$(env_value HTTPS_TLS internal)" = internal ]; then
+  # The root certificate of Caddy's local CA: install it on the PCs/iPads that open the screen (deploy/README.md).
+  phase='HTTPSのルート証明書の取り出し'
+  for _ in $(seq 30); do
+    main cp https:/data/caddy/pki/authorities/local/root.crt deploy/https-root.crt >/dev/null 2>&1 && break
+    sleep 1
+  done
+fi
+accounts="$(compose_in . exec -T app python -m app.accounts list | grep -c . || true)"
+
 printf '\n実運用構成で起動しました。\n'
-printf '  本体            http://%s:18081  (.env の APP_TOKEN)\n' "$(hostname -I 2>/dev/null | awk '{print $1}' || echo localhost)"
+if [ "$HTTPS" = on ]; then
+  port_part=''; [ "$HTTPS_PORT" = 443 ] || port_part=":$HTTPS_PORT"
+  printf '  本体            https://%s%s/（HTTP 18081 はこのホストのみ）\n' "${host_ip:-localhost}" "$port_part"
+  [ ! -f deploy/https-root.crt ] || printf '  HTTPSのルート証明書  deploy/https-root.crt（画面を開く端末に入れる）\n'
+else
+  printf '  本体            http://%s:18081\n' "${host_ip:-localhost}"
+fi
+if [ "${accounts:-0}" = 0 ]; then
+  printf '  アカウント      まだありません。管理者を作ってください:\n'
+  printf '                  docker compose -p nmea-observatory exec app python -m app.accounts set <名前> --role admin\n'
+fi
 printf '  受信入力        TCP %s（許可: %s、受信部の認証: %s）\n' "$TCP_HOST_PORT" "$(env_value UDP_ALLOW_CIDRS 全送信元)" "$RECEIVER_AUTH"
 printf '  原文出力        TCP 10120 / AVR 10121（%s）\n' "$(env_value RAW_OUT_BIND 127.0.0.1)"
 if [ -n "$adsb_started" ]; then

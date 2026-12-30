@@ -10,11 +10,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import subprocess
 import sys
 import threading
 import time
+import ssl
+from pathlib import Path
+import urllib.error
 import urllib.request
 
 ICAO = 'B0AC99'
@@ -106,12 +110,13 @@ print(rows[0]['source'], 'simulated' if rows[0].get('simulated') else 'real') if
 
 
 SYSTEM = """
-import json, os, urllib.request, http.cookiejar
-jar = http.cookiejar.CookieJar()
-web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-web.open(urllib.request.Request('http://127.0.0.1/api/login', data=json.dumps({'token': os.environ['APP_TOKEN']}).encode(),
-                                headers={'Content-Type': 'application/json'}), timeout=10)
-print(web.open('http://127.0.0.1/api/system', timeout=10).read().decode())
+import json, os, urllib.request
+login = urllib.request.Request('http://127.0.0.1/api/login', data=json.dumps({'token': os.environ['APP_TOKEN']}).encode(),
+                               headers={'Content-Type': 'application/json'})
+with urllib.request.urlopen(login, timeout=10) as resp:      # Secure-only cookie behind HTTPS: pass it back by hand
+    cookie = resp.headers.get('Set-Cookie', '').split(';', 1)[0]
+req = urllib.request.Request('http://127.0.0.1/api/system', headers={'Cookie': cookie})
+print(urllib.request.urlopen(req, timeout=10).read().decode())
 """
 
 
@@ -126,6 +131,26 @@ def system_status() -> dict:
             return out
         time.sleep(2)
     return out
+
+
+def check_https(port: int, root: Path) -> str:
+    """The screen over HTTPS, trusted through the exported root certificate; the session cookie is Secure-only."""
+    ctx = ssl.create_default_context(cafile=str(root))
+    base = f'https://localhost:{port}'
+    with urllib.request.urlopen(base + '/health', context=ctx, timeout=10) as resp:
+        assert resp.status == 200 and 'max-age' in resp.headers.get('Strict-Transport-Security', '')
+    token = next(line.split('=', 1)[1].strip() for line in (Path(__file__).resolve().parents[1] / '.env').read_text().splitlines()
+                 if line.startswith('APP_TOKEN='))
+    req = urllib.request.Request(base + '/api/login', data=json.dumps({'token': token}).encode(),
+                                 headers={'Content-Type': 'application/json', 'Origin': base})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
+            cookie = resp.headers.get('Set-Cookie', '')
+        assert 'Secure' in cookie and 'HttpOnly' in cookie, cookie
+        return f'{base} で証明書を検証して接続、ログインのCookieはSecure'
+    except urllib.error.HTTPError as e:      # TOKEN_LOGIN=off: the setup token is refused, HTTPS itself works
+        assert e.code == 401, e
+        return f'{base} で証明書を検証して接続（アクセストークンでのログインは停止中）'
 
 
 def identified_source() -> str:
@@ -153,6 +178,7 @@ def main():
     p.add_argument('--external-port', type=int, default=30010)
     p.add_argument('--raw-port', type=int, default=10120)
     p.add_argument('--watchdog-port', type=int, default=8099)
+    p.add_argument('--https-port', type=int, default=int(os.getenv('HTTPS_PORT', '443')))
     p.add_argument('--skip-recovery', action='store_true')
     args = p.parse_args()
 
@@ -166,6 +192,9 @@ def main():
     names = {c['name'] for c in system['watchdog']['containers']}
     assert not system['watchdog']['error'] and 'nmea-observatory/app' in names, f'システム管理画面が監視役を読めません: {system["watchdog"]}'
     print(f"   システム管理画面: コンテナ {len(names)} 件、DB {system['db']['bytes']:,} バイト", flush=True)
+    root = Path(__file__).resolve().parent / 'https-root.crt'
+    if root.exists():
+        print('   HTTPS:', check_https(args.https_port, root), flush=True)
     if args.skip_recovery:
         return
 
