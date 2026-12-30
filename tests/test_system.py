@@ -654,6 +654,25 @@ def test_receiver_introduction_tags_rows_and_is_not_relayed(client):
     assert c.get('/api/stats').json()['runtime']['receiver_rejected']>=1
 
 
+def test_received_aircraft_go_to_dds_once_per_received_line(client):
+    """DDS (app.dds) gets the rows after the cross-receiver copies are taken out, from the live ingest path."""
+    from app.dds import AircraftTable
+    c,main,_=client;login(c)
+
+    class Recorder:
+        def __init__(self): self.aircraft=AircraftTable()
+        def publish(self,rows):
+            for row in rows: self.aircraft.take(row)
+    main.state.dds=Recorder()
+    try:
+        with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+            sock.sendall(_padsb('B0AC30'))
+            assert _wait_rows(c,'B0AC30')
+        assert main.state.dds.aircraft.aircraft['B0AC30'].has_position
+    finally:
+        main.state.dds=None
+
+
 def test_adsb_from_two_receivers_is_stored_once(client):
     from app.receivers import token_hash
     c,main,_=client;login(c)
@@ -707,6 +726,7 @@ def test_system_screen_api(client):
     assert body['counters']['tcp_sentences']>=1 and body['counters']['stored']>=1
     assert body['db']['bytes']>0 and body['db']['rows']>=1 and body['db']['retention_hours']>0
     assert body['outputs']['raw']['port']==main.state.relay.port and body['watchdog']['configured'] is False
+    assert body['outputs']['dds']=={'domain':None,'running':False}      # DDS_DOMAIN not set
     assert any(r['id']=='adsb-sim' for r in body['receivers'])
     assert c.get('/system').status_code==200
     hist=c.get('/api/system/history?hours=1').json()
@@ -858,3 +878,4 @@ def test_lines_sent_again_after_a_lost_acknowledgement_are_stored_once(client):
     time.sleep(.3)
     assert len(c.get('/api/events?icao=B0AC40').json())==1
     assert c.get('/api/stats').json()['runtime']['resent_duplicates']>=1
+
