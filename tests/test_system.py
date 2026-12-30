@@ -827,3 +827,34 @@ def test_site_time_stamps_and_lines_kept_during_an_outage(client):
     assert r['site_time_rejected']==1 and r['delay_s'] is not None
     stats=c.get('/api/stats').json()['runtime']
     assert stats['late_not_relayed']>=1 and stats['site_time_rejected']>=1
+
+
+def test_acknowledgements_for_receivers_that_ask(client):
+    from app.receivers import hello_line, token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('site-k', 'K', 'real', token_hash('K'*24))
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=5) as sock:
+        sock.sendall((hello_line('site-k','K'*24,'A')+'\r\n').encode()+_padsb('B0AC30')+_padsb('B0AC31',35.6))
+        data=b''
+        while b'$PENMA,2*' not in data: data+=sock.recv(100)          # within about a second
+    assert _wait_rows(c,'B0AC31')
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=2) as sock:   # not asked: nothing comes back
+        sock.sendall(_hello('site-k','K'*24)+_padsb('B0AC32'))
+        assert _wait_rows(c,'B0AC32')
+        try: assert sock.recv(10)==b''
+        except socket.timeout: pass
+
+
+def test_lines_sent_again_after_a_lost_acknowledgement_are_stored_once(client):
+    from app.receivers import hello_line, token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('site-d', 'D', 'real', token_hash('D'*24))
+    line=_stamped(_padsb('B0AC40'), time.time()-100)
+    for _ in range(2):                                   # the receiver re-sends what was not acknowledged
+        with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=5) as sock:
+            sock.sendall((hello_line('site-d','D'*24,'A')+'\r\n').encode()+line)
+            data=b''
+            while b'$PENMA,1*' not in data: data+=sock.recv(100)
+    time.sleep(.3)
+    assert len(c.get('/api/events?icao=B0AC40').json())==1
+    assert c.get('/api/stats').json()['runtime']['resent_duplicates']>=1

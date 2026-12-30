@@ -294,9 +294,9 @@ def test_lines_for_the_main_app_are_stamped_and_kept_across_an_outage(monkeypatc
                         data += chunk
                 except socket.timeout:
                     pass
-                if data.startswith(b'$PENMR,site-1,'):
-                    break
-                conn.close()                        # the AVR destination's connection
+                if data.split(b'\r\n')[0].split(b'*')[0].endswith(b',A'):
+                    break                           # the main app's destination asks for acknowledgements
+                conn.close()                        # the AVR destination's connection (introduction without A)
             conn.close()
         lines = data.split(b'\r\n')
         assert lines[0].startswith(b'$PENMR,site-1,')
@@ -305,3 +305,51 @@ def test_lines_for_the_main_app_are_stamped_and_kept_across_an_outage(monkeypatc
     finally:
         d.close()
         avr.close()
+
+
+def test_unacknowledged_lines_are_sent_again_after_reconnecting(monkeypatch):
+    """A send that 'succeeded' is not enough: only lines the main app acknowledged ($PENMA) are forgotten."""
+    monkeypatch.setenv('RECEIVER_ID', 'site-1')
+    monkeypatch.setenv('RECEIVER_TOKEN', 'T' * 24)
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        listener.settimeout(10)
+        port = listener.getsockname()[1]
+        monkeypatch.setenv('RECEIVER_HELLO_TARGETS', f'127.0.0.1:{port}')
+
+        def read_lines(conn, n):
+            data = b''
+            while data.count(b'\r\n') < n:
+                chunk = conn.recv(4096)
+                assert chunk
+                data += chunk
+            return [l.split(b'\\')[-1] for l in data.split(b'\r\n')[:n]]
+
+        d = rxcore.Destination({'enabled': True, 'protocol': 'tcp', 'host': '127.0.0.1', 'port': port, 'format': 'padsb'})
+        try:
+            for i in range(3):
+                d.send(f'$PADSB,B0AC0{i}')
+            conn, _ = listener.accept()
+            conn.settimeout(5)
+            hello, *lines = read_lines(conn, 4)
+            assert hello.startswith(b'$PENMR,site-1,') and hello.split(b'*')[0].endswith(b',A')
+            assert lines == [b'$PADSB,B0AC00', b'$PADSB,B0AC01', b'$PADSB,B0AC02']
+            conn.sendall(b'$PENMA,2*' + format(rxcore_checksum('PENMA,2'), '02X').encode() + b'\r\n')
+            time.sleep(.5)
+            conn.close()                                 # the third line was 'sent' but never acknowledged
+            d.send('$PADSB,B0AC03')
+            conn, _ = listener.accept()
+            conn.settimeout(5)
+            hello, *lines = read_lines(conn, 3)
+            assert lines == [b'$PADSB,B0AC02', b'$PADSB,B0AC03']
+            conn.close()
+        finally:
+            d.close()
+
+
+def rxcore_checksum(body):
+    check = 0
+    for c in body:
+        check ^= ord(c)
+    return check

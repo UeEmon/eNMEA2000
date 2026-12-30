@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import contextlib
 import hashlib
 import hmac
@@ -87,7 +88,7 @@ class Runtime:
                         'queue_dropped':0, 'rejected_sources':0,
                         'socket_errors':0, 'db_errors':0, 'ws_dropped':0, 'last_received':None,
                         'avr_frames':0, 'avr_rejected':0, 'receiver_rejected':0, 'udp_refused':0, 'stored':0,
-                        'site_stamped':0, 'late_not_relayed':0, 'site_time_rejected':0}
+                        'site_stamped':0, 'late_not_relayed':0, 'site_time_rejected':0, 'resent_duplicates':0}
         self.started_at = utcnow()
         self.monitor = None
         self.login_failures = {}    # address -> times of failed sign-ins
@@ -193,7 +194,8 @@ class UDP(asyncio.DatagramProtocol):
 async def introduce(reader, ip, port, channel):
     """Read the receiver's introduction ($PENMR) if it sends one.
 
-    Returns (source, first line still to be processed or None), or None when the connection must be closed.
+    Returns (source, first line still to be processed or None, acknowledgements wanted), or None when the
+    connection must be closed.
     """
     try:
         first = await asyncio.wait_for(reader.readline(), timeout=HELLO_TIMEOUT if RECEIVER_AUTH == 'required' else 120)
@@ -207,7 +209,7 @@ async def introduce(reader, ip, port, channel):
             state.metrics['receiver_rejected'] += 1
             log.warning('%s %s: closed, no receiver introduction ($PENMR)', channel, ip)
             return None
-        return anonymous, first
+        return anonymous, first, False
     parsed = receivers.parse_hello(text)
     known = None
     if parsed:
@@ -216,9 +218,25 @@ async def introduce(reader, ip, port, channel):
     if not known:
         state.metrics['receiver_rejected'] += 1
         log.warning('%s %s: unknown receiver or wrong token (%s)', channel, ip, parsed[0] if parsed else 'malformed')
-        return None if RECEIVER_AUTH == 'required' else (anonymous, None)
+        return None if RECEIVER_AUTH == 'required' else (anonymous, None, False)
     state.receiver_connected(known, ip, channel)
-    return receivers.source_of(known['id']), None
+    return receivers.source_of(known['id']), None, 'A' in receivers.hello_flags(text)
+
+RESENT_MEMORY = 50000      # stamped lines remembered per receiver to drop ones sent again after reconnecting
+
+def resent(receiver_id, site, text):
+    """True for a stamped line this receiver already delivered (it re-sends lines whose acknowledgement it missed)."""
+    if site is None or not receiver_id: return False
+    r = state.receivers.get(receiver_id)
+    if r is None: return False
+    seen = r.setdefault('seen', collections.OrderedDict())
+    key = hash((site, text.strip()))
+    if key in seen:
+        state.metrics['resent_duplicates'] += 1
+        return True
+    seen[key] = None
+    if len(seen) > RESENT_MEMORY: seen.popitem(last=False)
+    return False
 
 def site_time(site, receiver_id=None):
     """(received_at, extra fields) for a line, from the site's time stamp when it is believable."""
@@ -249,19 +267,41 @@ async def handle_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
     try:
         intro = await introduce(reader, ip, port, 'tcp')
         if not intro: return
-        source, line = intro
+        source, line, ack = intro
         receiver_id = receivers.receiver_of(source)
+        # Acknowledgements: a receiver keeps each line until the main app says it has it, because a TCP send that
+        # "succeeds" may still be lost when the main app goes away (no reset reaches the receiver).
+        received = acked = idle = 0
+        last_ack = time.monotonic()
+        async def acknowledge():
+            nonlocal acked, last_ack
+            if received > acked:
+                writer.write(receivers.ack_line(received))
+                await asyncio.wait_for(writer.drain(), 10)
+                acked, last_ack = received, time.monotonic()
         while True:
             if line is None:
                 try:
-                    line = await asyncio.wait_for(reader.readline(), timeout=120)
-                except (asyncio.TimeoutError, ValueError) as exc:
-                    if isinstance(exc, ValueError): state.metrics['socket_errors'] += 1
+                    line = await asyncio.wait_for(reader.readline(), timeout=1 if ack else 120)
+                except asyncio.TimeoutError:
+                    if ack:
+                        idle += 1
+                        await acknowledge()
+                        if idle < 120: continue
+                    break
+                except ValueError:
+                    state.metrics['socket_errors'] += 1
                     break
                 if not line: break
+                idle = 0
             text, line = line.decode('ascii', errors='replace'), None
-            if not state.enabled: continue
+            if not state.enabled:
+                received += 1           # dropped on purpose while receiving is stopped, but acknowledged
+                continue
             site, text = receivers.split_tag(text)
+            if resent(receiver_id, site, text):
+                received += 1           # sent again after a lost acknowledgement: already have it
+                continue
             at, extra = site_time(site, receiver_id)
             for raw in SENTENCE.findall(text) or [text]:
                 try:
@@ -278,6 +318,10 @@ async def handle_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
                         r['last_received'] = arrived
                 except (asyncio.QueueFull, asyncio.TimeoutError):
                     state.metrics['queue_dropped'] += 1
+            received += 1
+            if ack and (received - acked >= 200 or time.monotonic() - last_ack >= 1): await acknowledge()
+    except (ConnectionError, asyncio.TimeoutError, OSError):
+        pass
     finally:
         state.metrics['tcp_connections'] -= 1
         if receiver_id: state.receiver_disconnected(receiver_id, 'tcp')
@@ -296,7 +340,7 @@ async def handle_avr(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
     try:
         intro = await introduce(reader, ip, port, 'avr')
         if not intro: return
-        source, line = intro
+        source, line, _ = intro
         receiver_id = receivers.receiver_of(source)
         while True:
             if line is None:
