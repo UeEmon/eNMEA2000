@@ -261,3 +261,47 @@ def test_the_receiver_introduces_itself_to_the_main_app_only(monkeypatch):
             conn.close()
         finally:
             d.close()
+
+
+def test_lines_for_the_main_app_are_stamped_and_kept_across_an_outage(monkeypatch):
+    monkeypatch.setenv('RECEIVER_ID', 'site-1')
+    monkeypatch.setenv('RECEIVER_TOKEN', 'T' * 24)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv('RECEIVER_HELLO_TARGETS', f'127.0.0.1:{port}')
+    d = rxcore.Destination({'enabled': True, 'protocol': 'tcp', 'host': '127.0.0.1', 'port': port, 'format': 'padsb'})
+    avr = rxcore.Destination({'enabled': True, 'protocol': 'tcp', 'host': '127.0.0.1', 'port': port, 'format': 'avr'})
+    try:
+        assert d.main and not avr.main
+        for i in range(3):                     # nobody listening yet: kept, not dropped
+            d.send(f'$PADSB,B0AC0{i}')
+        assert d.status()['buffered'] == 3 and d.dropped == 0
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(('127.0.0.1', port))
+            listener.listen()
+            listener.settimeout(10)
+            while True:
+                conn, _ = listener.accept()
+                conn.settimeout(5)
+                data = b''
+                try:
+                    while data.count(b'\r\n') < 4:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        data += chunk
+                except socket.timeout:
+                    pass
+                if data.startswith(b'$PENMR,site-1,'):
+                    break
+                conn.close()                        # the AVR destination's connection
+            conn.close()
+        lines = data.split(b'\r\n')
+        assert lines[0].startswith(b'$PENMR,site-1,')
+        assert [l.split(b'\\')[2] for l in lines[1:4]] == [b'$PADSB,B0AC00', b'$PADSB,B0AC01', b'$PADSB,B0AC02']
+        assert all(l.startswith(b'\\c:') for l in lines[1:4])
+    finally:
+        d.close()
+        avr.close()

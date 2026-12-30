@@ -107,6 +107,8 @@ services:
       RECEIVER_ID: ${ADSB_RECEIVER_ID:-adsb-local}
       RECEIVER_TOKEN: ${ADSB_RECEIVER_ENMEA_TOKEN:-}
       RECEIVER_HELLO_TARGETS: ${ADSB_RECEIVER_HELLO_TARGETS:-${ENMEA_TARGET:-host.docker.internal:10111},${ENMEA_AVR_TARGET:-host.docker.internal:10115}}
+      # $PADSB for the main app carries the receive time (TAG block) and waits here while the line is down.
+      RECEIVER_BUFFER_LINES: ${ADSB_RECEIVER_BUFFER_LINES:-200000}
     volumes:
       - receiver-data:/data
     extra_hosts:

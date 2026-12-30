@@ -81,6 +81,8 @@ services:
       RECEIVER_ID: ${AIS_RECEIVER_ID:-ais-local}
       RECEIVER_TOKEN: ${AIS_RECEIVER_ENMEA_TOKEN:-}
       RECEIVER_HELLO_TARGETS: ${AIS_RECEIVER_HELLO_TARGETS:-host.docker.internal:${TCP_HOST_PORT:-10111}}
+      # Lines for the main app carry the receive time (TAG block) and wait here while the line is down.
+      RECEIVER_BUFFER_LINES: ${AIS_RECEIVER_BUFFER_LINES:-200000}
     volumes:
       - receiver-data:/data
     extra_hosts:

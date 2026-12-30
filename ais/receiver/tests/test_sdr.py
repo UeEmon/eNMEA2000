@@ -1,3 +1,4 @@
+import os
 import copy
 import socket
 import sys
@@ -6,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import DEFAULT, Destination, Router, hello_line, sentence, validate
+from core import DEFAULT, Destination, Router, hello_line, sentence, tag_block, validate
 from engine import command
 
 
@@ -146,6 +147,34 @@ class Tests(unittest.TestCase):
         self.assertTrue(hello_line('host.docker.internal', 10111, env).startswith(b'$PENMR,ais-site1,'))
         self.assertIsNone(hello_line('192.168.1.30', 10111, env))
         self.assertIsNone(hello_line('host.docker.internal', 10111, dict(env, RECEIVER_ID='')))
+
+    def test_main_app_lines_are_stamped_and_kept_while_disconnected(self):
+        self.assertEqual(tag_block(b'!AIVDM,x\r\n', 1798630000.7), b'\\c:1798630000*5B\\!AIVDM,x\r\n')
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        env = {'RECEIVER_ID': 'ais-site1', 'RECEIVER_TOKEN': 'T' * 24, 'RECEIVER_HELLO_TARGETS': f'127.0.0.1:{port}'}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            d = Destination({'enabled': True, 'protocol': 'tcp', 'host': '127.0.0.1', 'port': port})
+            other = Destination({'enabled': True, 'protocol': 'udp', 'host': '127.0.0.1', 'port': port})
+            try:
+                self.assertTrue(d.main)
+                self.assertFalse(other.main)
+                d.offer(b'!AIVDM,1\r\n')
+                d.offer(b'!AIVDM,2\r\n')
+                self.assertEqual(d.status()['buffered'], 2)
+                self.assertEqual(d.dropped, 0)
+            finally:
+                d.close()
+                other.close()
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_log_cap_reduction(self):
         with tempfile.TemporaryDirectory() as td:

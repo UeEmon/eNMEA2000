@@ -32,6 +32,8 @@ services:
       ADSB_DEDUP_SECONDS: ${ADSB_DEDUP_SECONDS:-10}
       # off: receivers may introduce themselves; required: only registered receivers, no UDP (python -m app.receivers)
       RECEIVER_AUTH: ${RECEIVER_AUTH:-off}
+      # Lines stamped at the site and older than this on arrival (kept during a line outage) are stored, not relayed.
+      RELAY_MAX_AGE_SECONDS: ${RELAY_MAX_AGE_SECONDS:-30}
       # System screen (/system): the watchdog's status API, set by deploy/compose.app.yaml in the production layout.
       WATCHDOG_URL: ${WATCHDOG_URL:-}
       # Used only while the database holds no retention setting yet (the page's 保存期間設定 wins afterwards).

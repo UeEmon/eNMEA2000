@@ -17,10 +17,13 @@ log = logging.getLogger('nmea.system')
 
 # Counters that only grow while the main app runs (a smaller value means the main app restarted).
 COUNTERS = ('udp_datagrams', 'tcp_sentences', 'avr_frames', 'stored', 'raw_out', 'avr_out',
-            'queue_dropped', 'db_errors', 'raw_out_dropped', 'receiver_rejected', 'rejected_sources')
+            'queue_dropped', 'db_errors', 'raw_out_dropped', 'receiver_rejected', 'rejected_sources',
+            'late_not_relayed', 'site_time_rejected')
 # Problems worth an entry in the failure history when they grow.
 PROBLEMS = {'db_errors': 'DBへの書き込みに失敗しました', 'queue_dropped': '受信待ちがあふれ、受信データを捨てました',
-            'raw_out_dropped': '10120の受け手が遅く、出力を捨てました', 'receiver_rejected': '受信部の名乗りを拒否しました'}
+            'raw_out_dropped': '10120の受け手が遅く、出力を捨てました', 'receiver_rejected': '受信部の名乗りを拒否しました',
+            'late_not_relayed': '回線断の間に受信部が溜めていた受信データが届きました（保存のみ、10120には出しません）',
+            'site_time_rejected': '受信部の時刻がずれているため、現地の受信時刻を使いませんでした（時刻同期を確認してください）'}
 
 
 def utcnow():

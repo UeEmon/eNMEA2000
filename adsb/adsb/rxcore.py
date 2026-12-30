@@ -234,6 +234,23 @@ def hello_line(host, port, env=None):
     return f'${body}*{check:02X}\r\n'.encode()
 
 
+# Lines for the main app wait here while the line to it is down (oldest dropped past this many).
+BUFFER_LINES = int(os.getenv('RECEIVER_BUFFER_LINES', '200000'))
+
+
+def tag_block(line, at):
+    """NMEA 4.10 TAG block with this site's receive time (UNIX seconds) in front of a sentence (bytes).
+
+    Only the main app gets it (it stores this time as the receive time and removes the block before passing the
+    sentence on); the other destinations get the sentence unchanged.
+    """
+    body = f'c:{int(at)}'
+    check = 0
+    for c in body:
+        check ^= ord(c)
+    return f'\\{body}*{check:02X}\\'.encode() + line
+
+
 class Destination:
     """One destination with its own bounded queue and thread; lines queued while disconnected are dropped."""
 
@@ -245,11 +262,20 @@ class Destination:
         self.sent = self.dropped = self.failures = 0
         self.error = ''
         self.sock = None
+        # The main app (an introduction target): lines are stamped and kept across disconnects (keep()).
+        # AVR frames are only relayed live (never stored), so they are neither stamped nor kept.
+        self.main = (config.get('protocol') == 'tcp' and config.get('format', 'padsb') != 'avr'
+                     and hello_line(config['host'], config['port']) is not None)
+        self.backlog = collections.deque()
+        self.cond = threading.Condition()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
     def send(self, line):
         """Called by adsb.receiver.Receiver with one $PADSB sentence or AVR line."""
+        if self.main:
+            self.keep((line + '\r\n').encode())
+            return
         if not self.connected:
             self.dropped += 1
             return
@@ -283,6 +309,9 @@ class Destination:
                 self.clear()
                 self.connected = True
                 self.error = ''
+                if self.main:
+                    self.send_backlog()
+                    continue
                 while not self.stop.is_set():
                     try:
                         stamp, data = self.queue.get(timeout=.2)
@@ -314,13 +343,42 @@ class Destination:
                     self.sock = None
             self.stop.wait(1)
 
+    def keep(self, data):
+        """The main app's destination: stamp the line and keep it until it is sent, even across a disconnect."""
+        with self.cond:
+            if len(self.backlog) >= BUFFER_LINES:
+                self.backlog.popleft()
+                self.dropped += 1
+            self.backlog.append(tag_block(data, time.time()))
+            self.cond.notify()
+
+    def send_backlog(self):
+        """Send the kept lines in order while connected; a failed batch goes back to the front."""
+        while not self.stop.is_set():
+            with self.cond:
+                if not self.backlog:
+                    self.cond.wait(.2)
+                batch = [self.backlog.popleft() for _ in range(min(len(self.backlog), 200))]
+            if not batch:
+                if select.select([self.sock], [], [], 0)[0] and not self.sock.recv(1):
+                    raise ConnectionError('Peer closed connection')
+                continue
+            try:
+                self.sock.sendall(b''.join(batch))
+                self.sent += len(batch)
+            except OSError:
+                with self.cond:
+                    self.backlog.extendleft(reversed(batch))
+                raise
+
     def close(self):
         self.stop.set()
         self.thread.join(4)
 
     def status(self):
         return {**self.config, 'connected': self.connected, 'sent': self.sent,
-                'dropped': self.dropped, 'failures': self.failures, 'error': self.error}
+                'dropped': self.dropped, 'failures': self.failures, 'error': self.error,
+                'main': self.main, 'buffered': len(self.backlog)}
 
 
 class Router:

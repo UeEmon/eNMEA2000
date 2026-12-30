@@ -76,6 +76,33 @@ def verify(registry: dict, receiver_id: str, token: str):
     return known
 
 
+TAG_RE = re.compile(r'^\\([^\\*]*)\*([0-9A-Fa-f]{2})\\')
+
+
+def split_tag(text: str):
+    """(site receive time as UNIX seconds or None, the line without its NMEA 4.10 TAG block).
+
+    Receivers put \\c:<UNIX seconds>*hh\\ in front of each sentence for the main app (time stamped where it was
+    received, so lines kept during a line outage keep their own time). A block with a wrong checksum is removed
+    but its time is not used. Milliseconds (c: above 1e11) are accepted too.
+    """
+    m = TAG_RE.match(text)
+    if not m:
+        return None, text
+    rest = text[m.end():]
+    if checksum(m.group(1)) != m.group(2).upper():
+        return None, rest
+    for field in m.group(1).split(','):
+        key, _, value = field.partition(':')
+        if key == 'c':
+            try:
+                at = float(value)
+            except ValueError:
+                return None, rest
+            return (at / 1000 if at > 1e11 else at), rest
+    return None, rest
+
+
 def source_of(receiver_id: str) -> str:
     return f'rx:{receiver_id}'
 

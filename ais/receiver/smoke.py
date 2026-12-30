@@ -70,12 +70,16 @@ def main():
         code='import socket,sys;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.sendto(sys.stdin.buffer.read(),("receiver-router",10112))'
         subprocess.run(COMPOSE+['exec','-T','receiver','python','-c',code],input=fixture,check=True)
         # The receiver introduces itself ($PENMR, RECEIVER_HELLO_TARGETS) to host.docker.internal:10111 only.
-        data=lambda:[l for l in tcp if not l.startswith(b'$PENMR,')]
+        # Lines for the main app carry the site receive time: \\c:<UNIX seconds>*hh\\ in front of the sentence.
+        untag=lambda l:l.split(b'\\',2)[2] if l.startswith(b'\\c:') else l
+        data=lambda:[untag(l) for l in tcp if not l.startswith(b'$PENMR,')]
         wait(lambda:len(data())==len(lines) and len(udp)==len(lines))
         hello=[l for l in tcp if l.startswith(b'$PENMR,')]
         assert data()==lines and udp==lines
         assert len(hello)==1 and tcp[0]==hello[0], 'the introduction must be the first line, sent once'
         assert not any(l.startswith(b'$PENMR,') for l in udp), 'never to UDP destinations'
+        assert all(l.startswith(b'\\c:') for l in tcp[1:]), 'site receive time on every line for the main app'
+        assert not any(l.startswith(b'\\') for l in udp), 'no time stamp for the other destinations'
         assert len(set(sources))==1
         assert api('status')['received']==len(lines)
         # A zero IQ fixture proves CLI/process compatibility, not RF decoding.
