@@ -27,6 +27,7 @@ docker compose version >/dev/null
 # The shell environment wins over the root .env, as in docker compose.
 env_value() { local v="${!1:-}"; [ -n "$v" ] || v="$(sed -n "s/^$1=//p" "$ROOT/.env" 2>/dev/null | tail -n 1)"; printf '%s' "${v:-$2}"; }
 compose_in() ( cd "$ROOT/$1"; shift; docker compose -f compose.yaml "$@" )
+main() ( cd "$ROOT"; docker compose -f compose.yaml -f deploy/compose.app.yaml "$@" )
 adsb() ( cd "$ROOT/adsb"; docker compose -f compose.yaml -f ../deploy/compose.adsb.yaml "$@" )
 ops() { docker compose --env-file "$ROOT/.env" -f "$ROOT/deploy/compose.yaml" "$@"; }
 
@@ -96,10 +97,12 @@ for key in AUTO_DELETE ADSB_EXTERNAL_BIND ADSB_EXTERNAL_ALLOW_CIDRS ADSB_EXTERNA
   if [ -n "$value" ]; then export "$key=$value"; fi
 done
 
-for project in . adsb; do
-  phase="$project のCompose設定確認"
-  compose_in "$project" config --quiet
-done
+phase='監視役との接続網の作成'
+docker network inspect enmea-ops-link >/dev/null 2>&1 || docker network create enmea-ops-link >/dev/null
+
+phase='Compose設定の確認'
+main config --quiet
+adsb config --quiet
 ops config --quiet
 
 if [ -n "$(docker ps -q --filter label=com.docker.compose.project=enmea-ais)" ]; then
@@ -110,7 +113,7 @@ fi
 
 phase='本体の起動'
 printf '\n起動中: 本体（保存期間の初期値 %s 時間）\n' "$RETENTION_HOURS"
-compose_in . up -d --build --wait
+main up -d --build --wait
 compose_in . exec -T app python - main < scripts/configure-sdr-chain.py
 
 adsb_started=''
@@ -142,4 +145,5 @@ if [ -n "$adsb_started" ]; then
   printf '  SIN-ORCASのA/C  TCP %s（%s）→ ADS-B模擬経路 → 本体\n' "$(env_value ADSB_EXTERNAL_PORT 30010)" "$(env_value ADSB_EXTERNAL_BIND 127.0.0.1)"
 fi
 printf '  監視役          http://127.0.0.1:%s/status\n' "$(env_value WATCHDOG_PORT 8099)"
+printf '  システム管理    本体の /system（構成図・通信量・DB量・障害の履歴）\n'
 printf '状態の確認: bash deploy/production.sh status\n'

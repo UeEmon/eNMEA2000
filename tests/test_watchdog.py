@@ -23,6 +23,12 @@ class FakeDocker:
     def containers(self, projects):
         return [c for c in self.list if c['Labels']['com.docker.compose.project'] in projects]
 
+    def stats(self, cid):
+        return {'cpu_stats': {'cpu_usage': {'total_usage': 300}, 'system_cpu_usage': 2000, 'online_cpus': 2},
+                'precpu_stats': {'cpu_usage': {'total_usage': 100}, 'system_cpu_usage': 1000},
+                'memory_stats': {'usage': 50_000, 'limit': 1_000_000, 'stats': {'inactive_file': 10_000}},
+                'networks': {'eth0': {'rx_bytes': 7, 'tx_bytes': 9}, 'eth1': {'rx_bytes': 1, 'tx_bytes': 1}}}
+
     def restart(self, cid):
         if self.fail:
             raise RuntimeError('boom')
@@ -114,7 +120,7 @@ def test_other_projects_and_the_watchdog_itself_are_left_alone():
                               container('watchdog', 'Up (unhealthy)', project='enmea-ops', cid='w' * 64)])
     dog.check()
     assert docker.restarted == []
-    assert dog.status()['containers'] == []
+    assert [c['name'] for c in dog.status()['containers']] == ['enmea-ops/watchdog']    # listed, not restarted
 
 
 def test_docker_errors_are_reported_without_stopping():
@@ -147,3 +153,17 @@ def test_status_api():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_resource_use_and_disk_are_reported(tmp_path):
+    dog, _, _, _ = make([container('app', 'Up (healthy)'), container('db', 'Exited (0)', state='exited')], tmp_path)
+    dog.check()
+    dog.read_usage()
+    by_name = {c['name']: c for c in dog.status()['containers']}
+    usage = by_name['nmea-observatory/app']['usage']
+    assert usage['cpu_percent'] == 40.0 and usage['memory_bytes'] == 40_000 and usage['memory_limit'] == 1_000_000
+    assert usage['net_rx_bytes'] == 8 and usage['net_tx_bytes'] == 10
+    assert by_name['nmea-observatory/db']['usage'] is None                     # not running: not read
+    tmp_path.joinpath('x').write_text('x')                                      # the data directory exists
+    disk = dog.status()['disk']
+    assert disk['total_bytes'] >= disk['free_bytes'] > 0

@@ -6,7 +6,7 @@ GIS表示にはCesiumJSを使用し、配布イメージに組み込んだNatura
 画面は日本語で、PC／スマートフォンの両方に対応します。
 
 開発・運用を引き継ぐ担当者は [開発・運用引き継ぎ書](docs/HANDOVER.md) を参照してください。
-常設のLinux機で実運用する場合は、試験用の `Loop-Back.sh` ではなく [実運用構成](deploy/README.md)（`bash deploy/production.sh`、自動復旧つき）を使います。
+常設のLinux機で実運用する場合は、試験用の `Loop-Back.sh` ではなく [実運用構成](deploy/README.md)（`bash deploy/production.sh`、自動復旧つき）を使います。システムの状態は本体の `/system`（システム管理画面）で見られます。
 
 ## 1. Docker Desktopで起動
 

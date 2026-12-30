@@ -36,6 +36,12 @@ class Store:
             Column('name', String(120), nullable=False), Column('kind', String(16), nullable=False),
             Column('token_hash', String(64), nullable=False), Column('created_at', String(40), nullable=False),
             Column('updated_at', String(40), nullable=False))
+        # System screen: one sample of the counters per minute, and what happened (connections, failures).
+        self.samples = Table('system_samples', meta, Column('id', Integer, primary_key=True),
+            Column('at', String(40), nullable=False, index=True), Column('payload', Text, nullable=False))
+        self.system_events = Table('system_events', meta, Column('id', Integer, primary_key=True),
+            Column('at', String(40), nullable=False, index=True), Column('kind', String(32), nullable=False),
+            Column('subject', String(120), nullable=False), Column('message', String(500), nullable=False))
         meta.create_all(self.engine)
         if 'icao' not in {c['name'] for c in inspect(self.engine).get_columns('events')}:
             # Databases created before ADS-B support: add the column in place, keep all rows.
@@ -194,6 +200,46 @@ class Store:
         with self.engine.begin() as c:
             alerts = c.execute(self.alerts.delete().where(self.alerts.c.received_at < stamp)).rowcount
         return {'events_deleted': events, 'alerts_deleted': alerts}
+
+    def add_sample(self, at, payload):
+        with self.engine.begin() as c:
+            c.execute(self.samples.insert().values(at=at, payload=json.dumps(payload, separators=(',', ':'))))
+
+    def samples_since(self, since):
+        query = select(self.samples.c.at, self.samples.c.payload).where(self.samples.c.at >= since).order_by(self.samples.c.at)
+        with self.engine.connect() as c:
+            return [{'at': r.at, **json.loads(r.payload)} for r in c.execute(query)]
+
+    def add_system_event(self, at, kind, subject, message):
+        with self.engine.begin() as c:
+            c.execute(self.system_events.insert().values(at=at, kind=kind, subject=subject[:120], message=message[:500]))
+
+    def system_events_since(self, since, limit=500):
+        query = (select(self.system_events).where(self.system_events.c.at >= since)
+                 .order_by(self.system_events.c.id.desc()).limit(limit))
+        with self.engine.connect() as c:
+            return [dict(r._mapping) for r in c.execute(query)]
+
+    def purge_system(self, samples_before, events_before):
+        with self.engine.begin() as c:
+            c.execute(self.samples.delete().where(self.samples.c.at < samples_before))
+            c.execute(self.system_events.delete().where(self.system_events.c.at < events_before))
+
+    def db_size(self):
+        """Bytes the database takes on disk, and about how many history rows it holds (cheap to ask)."""
+        with self.engine.connect() as c:
+            if self.engine.dialect.name == 'postgresql':
+                size = c.exec_driver_sql('SELECT pg_database_size(current_database())').scalar()
+                rows = c.exec_driver_sql("SELECT reltuples::bigint FROM pg_class WHERE relname = 'events'").scalar()
+                if rows is None or rows < 0: rows = c.execute(select(func.count()).select_from(self.events)).scalar()
+                return {'bytes': int(size), 'rows': int(rows), 'rows_estimated': True}
+            rows = c.execute(select(func.count()).select_from(self.events)).scalar()
+        path = self.engine.url.database
+        size = 0
+        if path and path != ':memory:':
+            import os
+            size = sum(os.path.getsize(p) for p in (path, path + '-wal') if os.path.exists(p))
+        return {'bytes': size, 'rows': int(rows), 'rows_estimated': False}
 
     def clear(self):
         """Remove stored events and import job metadata in one transaction; retain schema."""

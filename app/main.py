@@ -23,6 +23,7 @@ from .parser import AdsbDuplicateFilter, AisDuplicateFilter, Decoder, SENTENCE, 
 from . import receivers
 from .store import Store, WatchConflict
 from .relay import RawRelay, avr_line, parse_destinations, raw_line
+from .system import SystemMonitor
 
 log = logging.getLogger('nmea')
 DATA = Path(os.getenv('DATA_DIR', './data'))
@@ -53,6 +54,10 @@ ADSB_DEDUP_SECONDS = float(os.getenv('ADSB_DEDUP_SECONDS', '10'))
 RECEIVER_AUTH = os.getenv('RECEIVER_AUTH', 'off').strip().lower()
 if RECEIVER_AUTH not in ('off', 'required'): raise RuntimeError('RECEIVER_AUTH must be off or required')
 HELLO_TIMEOUT = float(os.getenv('RECEIVER_HELLO_TIMEOUT', '10'))
+# System screen: the watchdog's status API (deploy/), and how long the per-minute samples are kept.
+WATCHDOG_URL = os.getenv('WATCHDOG_URL', '').strip()
+SYSTEM_HISTORY_HOURS = float(os.getenv('SYSTEM_HISTORY_HOURS', os.getenv('RETENTION_HOURS', '72')))
+SYSTEM_SAMPLE_SECONDS = float(os.getenv('SYSTEM_SAMPLE_SECONDS', '10'))
 RAW_OUT_ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('RAW_OUT_ALLOW_CIDRS', '').split(',') if v.strip()]
 
 class Runtime:
@@ -68,7 +73,9 @@ class Runtime:
         self.metrics = {'datagrams':0, 'tcp_connections':0, 'tcp_sentences':0,
                         'queue_dropped':0, 'rejected_sources':0,
                         'socket_errors':0, 'db_errors':0, 'ws_dropped':0, 'last_received':None,
-                        'avr_frames':0, 'avr_rejected':0, 'receiver_rejected':0, 'udp_refused':0}
+                        'avr_frames':0, 'avr_rejected':0, 'receiver_rejected':0, 'udp_refused':0, 'stored':0}
+        self.started_at = utcnow()
+        self.monitor = None
         self.enabled = True
         self.transport = None
         self.tcp_server = None
@@ -130,6 +137,7 @@ class Runtime:
                 continue
             try:
                 saved = await asyncio.to_thread(self.store.add, rows)
+                self.metrics['stored'] += len(saved)
                 self.publish(saved)
             except Exception:
                 self.metrics['db_errors'] += len(rows)
@@ -290,11 +298,15 @@ async def lifespan(app):
     await state.avr_relay.start()
     if AVR_IN_PORT: state.avr_server = await asyncio.start_server(handle_avr, host='0.0.0.0', port=AVR_IN_PORT, limit=16384)
     worker = asyncio.create_task(state.consume())
+    state.monitor = SystemMonitor(state.store, system_reading, WATCHDOG_URL, sample_s=SYSTEM_SAMPLE_SECONDS,
+                                  history_hours=SYSTEM_HISTORY_HOURS)
+    monitor = asyncio.create_task(state.monitor.run())
     retention = asyncio.create_task(retention_loop())
     try: yield
     finally:
-        retention.cancel()
+        for task in (retention, monitor): task.cancel()
         with contextlib.suppress(asyncio.CancelledError): await retention
+        with contextlib.suppress(asyncio.CancelledError): await monitor
         state.transport.close()
         await state.relay.stop()
         if state.avr_server: state.avr_server.close()
@@ -307,6 +319,20 @@ async def lifespan(app):
         worker.cancel()
         with contextlib.suppress(asyncio.CancelledError): await worker
         state.store.engine.dispose()
+
+def system_reading():
+    """The counters and gauges the system screen samples (see app.system)."""
+    m, raw, avr = state.metrics, (state.relay.metrics if state.relay else {}), (state.avr_relay.metrics if state.avr_relay else {})
+    return {'c': {'udp_datagrams': m['datagrams'], 'tcp_sentences': m['tcp_sentences'], 'avr_frames': m['avr_frames'],
+                  'stored': m['stored'], 'raw_out': raw.get('raw_out_sentences', 0), 'avr_out': avr.get('raw_out_sentences', 0),
+                  'queue_dropped': m['queue_dropped'], 'db_errors': m['db_errors'],
+                  'raw_out_dropped': raw.get('raw_out_dropped', 0) + avr.get('raw_out_dropped', 0),
+                  'receiver_rejected': m['receiver_rejected'], 'rejected_sources': m['rejected_sources']},
+            'r': {rid: r['sentences'] for rid, r in state.receivers.items()},
+            'live': {rid: any(r['connections'].values()) for rid, r in state.receivers.items()},
+            'g': {'tcp_connections': m['tcp_connections'], 'raw_clients': raw.get('raw_out_clients', 0),
+                  'avr_clients': avr.get('raw_out_clients', 0), 'browsers': len(state.clients),
+                  'queue': state.queue.qsize()}}
 
 async def purge_expired():
     """Delete history older than the retention period when automatic deletion is enabled."""
@@ -432,6 +458,46 @@ async def receiver_list():
                      'connected_at': live.get('connected_at'), 'last_received': live.get('last_received'),
                      'sentences': live.get('sentences', 0)})
     return {'receiver_auth': RECEIVER_AUTH, 'receivers': rows}
+
+@app.get('/system')
+async def system_page(): return FileResponse(Path(__file__).parent/'static/system.html')
+
+@app.get('/api/system')
+async def system_status():
+    """Everything the system screen draws now: parts, connections, rates per minute, DB, containers."""
+    mon = state.monitor
+    reading = system_reading()
+    registered = await asyncio.to_thread(state.store.receivers)
+    receivers_now = []
+    for r in registered:
+        live = state.receivers.get(r['id'], {})
+        receivers_now.append({**r, 'connected': any(live.get('connections', {}).values()),
+                              'connections': live.get('connections', {}), 'address': live.get('address'),
+                              'last_received': live.get('last_received'), 'sentences': live.get('sentences', 0)})
+    db = await asyncio.to_thread(state.store.db_size)
+    return {'now': utcnow(), 'started_at': state.started_at, 'rates': mon.current_rates() if mon else None,
+            'counters': reading['c'], 'gauges': reading['g'], 'receivers': receivers_now,
+            'receiver_auth': RECEIVER_AUTH, 'last_received': state.metrics['last_received'],
+            'inputs': {'udp_port': UDP_PORT, 'udp_enabled': state.enabled and RECEIVER_AUTH != 'required',
+                       'tcp_port': TCP_PORT, 'avr_port': AVR_IN_PORT},
+            'outputs': {'raw': {'port': state.relay.port if state.relay else None,
+                                'clients': state.relay.addresses() if state.relay else []},
+                        'avr': {'port': state.avr_relay.port if state.avr_relay else None,
+                                'clients': state.avr_relay.addresses() if state.avr_relay else []}},
+            'db': {**db, 'retention_hours': state.retention['hours'], 'auto_delete': state.retention['auto_delete'],
+                   'last_purge': state.retention_last, 'errors': state.metrics['db_errors']},
+            'maintenance': state.maintenance,
+            'watchdog': {'configured': bool(WATCHDOG_URL), 'error': mon.watchdog_error if mon else None,
+                         'last_check': (mon.watchdog or {}).get('last_check') if mon else None,
+                         'docker_error': (mon.watchdog or {}).get('docker_error') if mon else None,
+                         'disk': (mon.watchdog or {}).get('disk') if mon else None,
+                         'containers': (mon.watchdog or {}).get('containers', []) if mon else []}}
+
+@app.get('/api/system/history')
+async def system_history(hours: float=Query(72, gt=0, le=720)):
+    """Per-minute samples as rates (averaged down to at most 720 points) and the failure history."""
+    return {'hours': hours, 'samples': await asyncio.to_thread(state.monitor.history, hours),
+            'events': await asyncio.to_thread(state.monitor.events, hours)}
 
 @app.post('/api/udp/{action}')
 async def udp_control(action: str):

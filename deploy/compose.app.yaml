@@ -1,0 +1,14 @@
+# Production layout: the main app (root compose.yaml) also joins the network it shares with the watchdog,
+# so its system screen (/system) can read the containers' state and the restart records. deploy/production.sh
+# creates the network and uses this file together with the root compose.yaml.
+services:
+  app:
+    environment:
+      WATCHDOG_URL: http://enmea-watchdog:8099
+    networks:
+      default:
+      link:
+networks:
+  link:
+    name: enmea-ops-link
+    external: true
