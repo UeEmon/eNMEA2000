@@ -33,10 +33,15 @@ def udp_lines():
 
 
 got = 0
+stamped = 0
 for line, peer in (udp_lines() if protocol == 'udp' else tcp_lines()):
+    if line.startswith('\\c:'):          # the main app's lines carry the site receive time (NMEA 4.10 TAG block)
+        line = line.split('\\', 2)[2]
+        stamped += 1
     if line.startswith(prefix):
         got += 1
         print(line.strip())
         if got >= need:
             break
-print(f'OK: {got} {prefix.rstrip(",")} sentences over {protocol.upper()} from {peer}')
+print(f'OK: {got} {prefix.rstrip(",")} sentences over {protocol.upper()} from {peer}'
+      + (f' ({stamped} with the site receive time)' if stamped else ''))
