@@ -141,6 +141,14 @@ class RawRelay:
                     self.metrics['raw_out_dropped'] += dropped.count(b'\n')
                 q.put_nowait(chunk)
 
+    def addresses(self):
+        """'ip:port' of every connected TCP client (for the system screen)."""
+        out = []
+        for writer in list(self.clients.values()):
+            peer = writer.get_extra_info('peername') or ('?', 0)
+            out.append(f'{peer[0]}:{peer[1]}')
+        return sorted(out)
+
     async def _client(self, reader, writer):
         ip = writer.get_extra_info('peername')[0]
         if self.allow and not any(ipaddress.ip_address(ip) in net for net in self.allow):

@@ -693,3 +693,22 @@ def test_receiver_auth_required(client, monkeypatch):
     assert not c.get('/api/events?icao=B0AC04').json()
     after=c.get('/api/stats').json()['runtime']
     assert after['receiver_rejected']-before['receiver_rejected']==2 and after['udp_refused']>before['udp_refused']
+
+
+def test_system_screen_api(client):
+    from app.receivers import token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('adsb-sim', 'ADS-B模擬経路', 'simulated', token_hash('S'*24))
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+        sock.sendall(_padsb('B0AC10'))
+        assert _wait_rows(c,'B0AC10')
+    main.state.monitor.sample()
+    body=c.get('/api/system').json()
+    assert body['counters']['tcp_sentences']>=1 and body['counters']['stored']>=1
+    assert body['db']['bytes']>0 and body['db']['rows']>=1 and body['db']['retention_hours']>0
+    assert body['outputs']['raw']['port']==main.state.relay.port and body['watchdog']['configured'] is False
+    assert any(r['id']=='adsb-sim' for r in body['receivers'])
+    assert c.get('/system').status_code==200
+    hist=c.get('/api/system/history?hours=1').json()
+    assert hist['hours']==1 and any(e['kind']=='started' for e in hist['events'])
+    assert c.get('/api/system/history?hours=0').status_code==422

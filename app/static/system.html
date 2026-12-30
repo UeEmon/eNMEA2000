@@ -1,0 +1,31 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>システム管理 · NMEA Observatory</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/system.css"></head>
+<body class="system-page"><header><div class="brand">◈ <span>NMEA <b>OBSERVATORY</b></span></div><div class="connection"><i id="light"></i><span id="updated">読み込み中…</span><a class="button" href="/">受信画面へ</a></div></header>
+<main>
+<section class="intro"><div><span class="eyebrow">SYSTEM</span><h1>システム管理</h1><p>構成図で各部の稼働状態・通信状態・通信量・DB量を表示します。5秒ごとに更新します。</p></div></section>
+<section class="sys-tiles" aria-label="概要">
+  <article><label>全体の状態</label><strong id="overall" class="state">—</strong><small id="overallNote">　</small></article>
+  <article><label>受信（/分）</label><strong id="inRate">—</strong><small id="inNote">直近1分（TCP・UDPの文）</small></article>
+  <article><label>出力（/分）</label><strong id="outRate">—</strong><small id="outNote">10120・10121</small></article>
+  <article><label>DB量</label><strong id="dbSize">—</strong><small id="dbNote">　</small></article>
+  <article><label>ディスク空き</label><strong id="diskFree">—</strong><small id="diskNote">Dockerのボリュームがあるディスク</small></article>
+</section>
+<section class="panel"><div class="panelhead"><h2>システム構成図</h2><div class="legend" aria-label="凡例"><span class="st ok">✓ 稼働</span><span class="st warn">! 注意</span><span class="st bad">× 異常</span><span class="st off">– 未接続・停止</span></div></div>
+  <div class="diagram-wrap"><svg id="diagram" role="img" aria-labelledby="diagramTitle"><title id="diagramTitle">eNMEA2000のシステム構成と状態</title></svg></div>
+  <div id="nodeDetail" class="node-detail"><p>構成図の部品を選ぶと詳細を表示します。</p></div>
+</section>
+<section class="panel trends"><div class="panelhead"><h2>推移</h2><div class="ranges" role="group" aria-label="表示する期間"><button type="button" data-hours="3">3時間</button><button type="button" data-hours="24">24時間</button><button type="button" data-hours="72" aria-pressed="true">3日</button></div></div>
+  <div class="charts">
+    <figure><figcaption>通信量（件/分）<span class="key"><i style="--c:var(--series-1)"></i>受信（文）<i style="--c:var(--series-2)"></i>出力</span></figcaption><div class="chart" id="trafficChart"></div></figure>
+    <figure><figcaption>DB量</figcaption><div class="chart" id="dbChart"></div></figure>
+  </div>
+  <p class="chart-note">縦の破線は本体の再起動です。1分ごとの記録を、期間に応じてまとめて表示します。</p>
+  <details class="table-view"><summary>表で見る</summary><div class="tablewrap"><table><thead><tr><th>時刻</th><th>受信/分</th><th>保存/分</th><th>出力/分</th><th>DB量</th></tr></thead><tbody id="historyRows"></tbody></table></div></details>
+</section>
+<section class="panel"><div class="panelhead"><h2>コンテナ</h2><span class="tag" id="watchdogNote">監視役</span></div>
+  <div class="tablewrap auto"><table><thead><tr><th>名前</th><th>状態</th><th>CPU</th><th>メモリ</th><th>送受信</th><th>自動再起動</th><th>Dockerの表示</th></tr></thead><tbody id="containerRows"></tbody></table></div></section>
+<section class="panel"><div class="panelhead"><h2>障害・接続の履歴</h2><span class="tag" id="eventCount">0件</span></div>
+  <div class="tablewrap"><table><thead><tr><th>時刻</th><th>記録元</th><th>対象</th><th>内容</th></tr></thead><tbody id="eventRows"></tbody></table></div></section>
+<footer>時刻はブラウザの現地時刻で表示 · 推移の記録は受信履歴と同じ期間だけ残します · 障害の記録は30日</footer>
+</main>
+<div id="tooltip" class="chart-tip" role="status" hidden></div><div id="toast" role="alert"></div>
+<script src="/static/system.js"></script></body></html>

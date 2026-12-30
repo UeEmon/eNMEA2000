@@ -16,6 +16,10 @@ Environment:
   WATCHDOG_NOTIFY_URL      optional webhook; gets {"text": "..."} (Slack-compatible) for restarts and give-ups
   WATCHDOG_DATA            directory for events.jsonl (/data)
   WATCHDOG_PORT            status API port (8099): GET /health, GET /status
+  WATCHDOG_STATS_INTERVAL  seconds between resource readings (CPU, memory, network) of each container (30)
+
+GET /status also lists every container (the watchdog included) with its resource use and the free space of the
+disk that holds the Docker volumes, for the main app's system screen.
 """
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ import http.client
 import http.server
 import json
 import os
+import shutil
 import socket
 import sys
 import threading
@@ -78,6 +83,9 @@ class Docker:
                 found[c['Id']] = c
         return list(found.values())
 
+    def stats(self, container_id: str) -> dict:
+        return self._call('GET', f'/containers/{container_id}/stats?stream=false', timeout=20)
+
     def restart(self, container_id: str, timeout_s: int = 20):
         self._call('POST', f'/containers/{container_id}/restart?t={timeout_s}', timeout=timeout_s + 30)
 
@@ -91,6 +99,21 @@ def health_of(container: dict) -> str:
         if f'({word})' in status:
             return 'starting' if word == 'health: starting' else word
     return 'none'
+
+
+def usage_of(stats: dict) -> dict:
+    """CPU % (of one core = 100), memory and network bytes from one Docker stats reading."""
+    cpu, pre = stats.get('cpu_stats') or {}, stats.get('precpu_stats') or {}
+    cpu_delta = (cpu.get('cpu_usage') or {}).get('total_usage', 0) - (pre.get('cpu_usage') or {}).get('total_usage', 0)
+    system_delta = cpu.get('system_cpu_usage', 0) - pre.get('system_cpu_usage', 0)
+    cores = cpu.get('online_cpus') or len((cpu.get('cpu_usage') or {}).get('percpu_usage') or []) or 1
+    memory = stats.get('memory_stats') or {}
+    cache = (memory.get('stats') or {}).get('inactive_file', 0)
+    networks = (stats.get('networks') or {}).values()
+    return {'cpu_percent': round(cpu_delta / system_delta * cores * 100, 1) if system_delta > 0 and cpu_delta >= 0 else 0.0,
+            'memory_bytes': max(0, memory.get('usage', 0) - cache), 'memory_limit': memory.get('limit'),
+            'net_rx_bytes': sum(n.get('rx_bytes', 0) for n in networks),
+            'net_tx_bytes': sum(n.get('tx_bytes', 0) for n in networks), 'read_at': utcnow()}
 
 
 def name_of(container: dict) -> str:
@@ -112,6 +135,8 @@ class Watchdog:
         self.given_up: set[str] = set()
         self.events: deque = deque(maxlen=MAX_EVENTS)
         self.snapshot: list[dict] = []
+        self.usage: dict[str, dict] = {}            # container name -> latest usage_of reading
+        self.disk_path: Path | None = events_path.parent if events_path else None
         self.last_check: str | None = None
         self.last_error: str | None = None
         self.lock = threading.Lock()
@@ -158,7 +183,10 @@ class Watchdog:
         snapshot = []
         for c in containers:
             name, health = name_of(c), health_of(c)
+            entry = {'name': name, 'id': c['Id'][:12], 'state': c.get('State'), 'health': health,
+                     'status': c.get('Status'), 'image': c.get('Image'), 'created': c.get('Created')}
             if (c.get('Labels') or {}).get('com.docker.compose.service') == 'watchdog':
+                snapshot.append({**entry, 'restarts_in_window': 0, 'given_up': False})
                 continue                                # never restart ourselves
             times = self.restarts.setdefault(name, deque())
             while times and now - times[0] > self.window_s:
@@ -180,19 +208,38 @@ class Watchdog:
                     except Exception as e:
                         times.append(now)                 # also back off after a failed attempt
                         self.record('restart_failed', name, f'再起動に失敗しました: {e}')
-            snapshot.append({'name': name, 'id': c['Id'][:12], 'state': c.get('State'), 'health': health,
-                             'status': c.get('Status'), 'image': c.get('Image'),
-                             'restarts_in_window': len(times), 'given_up': name in self.given_up})
+            snapshot.append({**entry, 'restarts_in_window': len(times), 'given_up': name in self.given_up})
         with self.lock:
             self.snapshot = sorted(snapshot, key=lambda s: s['name'])
             self.last_check = utcnow()
 
-    def status(self) -> dict:
+    def read_usage(self):
+        """One resource reading of every running container in the last snapshot (slow: about 1 s each)."""
         with self.lock:
+            running = [(c['name'], c['id']) for c in self.snapshot if c['state'] == 'running']
+        usage = {}
+        for name, container_id in running:
+            try:
+                usage[name] = usage_of(self.docker.stats(container_id))
+            except Exception as e:
+                print(f'[watchdog] stats {name}: {e}', file=sys.stderr, flush=True)
+        with self.lock:
+            self.usage = usage
+
+    def disk(self) -> dict | None:
+        if not self.disk_path or not self.disk_path.exists():
+            return None
+        total, used, free = shutil.disk_usage(self.disk_path)
+        return {'total_bytes': total, 'used_bytes': used, 'free_bytes': free}
+
+    def status(self) -> dict:
+        disk = self.disk()
+        with self.lock:
+            containers = [{**c, 'usage': self.usage.get(c['name'])} for c in self.snapshot]
             return {'last_check': self.last_check, 'docker_error': self.last_error, 'projects': self.projects,
                     'limits': {'max_restarts': self.max_restarts, 'window_s': self.window_s,
                                'backoff_s': self.backoff_s},
-                    'containers': list(self.snapshot), 'events': list(self.events)[-200:]}
+                    'containers': containers, 'disk': disk, 'events': list(self.events)[-200:]}
 
 
 def webhook(url: str):
@@ -242,6 +289,13 @@ def main():
                    notify=webhook(notify_url) if notify_url else None,
                    events_path=Path(os.getenv('WATCHDOG_DATA', '/data')) / 'events.jsonl')
     serve(dog, int(os.getenv('WATCHDOG_PORT', '8099')))
+    stats_interval = float(os.getenv('WATCHDOG_STATS_INTERVAL', '30'))
+
+    def read_usage_forever():
+        while True:
+            dog.read_usage()
+            time.sleep(stats_interval)
+    threading.Thread(target=read_usage_forever, daemon=True).start()
     interval = float(os.getenv('WATCHDOG_INTERVAL', '10'))
     dog.record('started', 'watchdog', f'監視を開始しました（対象: {", ".join(projects)}）')
     while True:

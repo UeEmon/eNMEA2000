@@ -1,6 +1,7 @@
 # Operations stack of the production layout (deploy/production.sh starts it):
 #   watchdog: restarts eNMEA2000 containers that are running but unhealthy, records restarts and give-ups,
-#             and serves them on 127.0.0.1:8099 (GET /status) for the system management page.
+#             and serves them on 127.0.0.1:8099 (GET /status), and to the main app over the enmea-ops-link
+#             network for its system screen (/system): containers, resource use, disk space, restart records.
 # It needs the Docker socket to read the containers and restart them. Only the projects listed in
 # WATCHDOG_PROJECTS are touched, so other apps on the same host are left alone.
 name: enmea-ops
@@ -17,6 +18,11 @@ services:
       WATCHDOG_WINDOW: ${WATCHDOG_WINDOW:-3600}
       WATCHDOG_BACKOFF: ${WATCHDOG_BACKOFF:-60}
       WATCHDOG_NOTIFY_URL: ${WATCHDOG_NOTIFY_URL:-}
+      WATCHDOG_STATS_INTERVAL: ${WATCHDOG_STATS_INTERVAL:-30}
+    networks:
+      default:
+      link:
+        aliases: [enmea-watchdog]
     ports:
       - "127.0.0.1:${WATCHDOG_PORT:-8099}:8099/tcp"
     volumes:
@@ -27,3 +33,8 @@ services:
       options: {max-size: "10m", max-file: "3"}
 volumes:
   watchdog-data:
+networks:
+  # Shared with the main app (deploy/compose.app.yaml); deploy/production.sh creates it.
+  link:
+    name: enmea-ops-link
+    external: true

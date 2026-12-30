@@ -105,6 +105,29 @@ print(rows[0]['source'], 'simulated' if rows[0].get('simulated') else 'real') if
 """
 
 
+SYSTEM = """
+import json, os, urllib.request, http.cookiejar
+jar = http.cookiejar.CookieJar()
+web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+web.open(urllib.request.Request('http://127.0.0.1/api/login', data=json.dumps({'token': os.environ['APP_TOKEN']}).encode(),
+                                headers={'Content-Type': 'application/json'}), timeout=10)
+print(web.open('http://127.0.0.1/api/system', timeout=10).read().decode())
+"""
+
+
+def system_status() -> dict:
+    """What the system screen (/system) gets from the main app, which reads the watchdog over enmea-ops-link."""
+    app = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=nmea-observatory',
+                 '--filter', 'label=com.docker.compose.service=app')
+    for _ in range(30):                       # the main app asks the watchdog every 10 s
+        out = json.loads(subprocess.run(['docker', 'exec', '-i', app, 'python', '-'], input=SYSTEM, text=True,
+                                        capture_output=True, check=True).stdout)
+        if out['watchdog']['containers']:
+            return out
+        time.sleep(2)
+    return out
+
+
 def identified_source() -> str:
     """The source the main app stored for the test aircraft (rx:<receiver id> once the receiver introduced itself)."""
     app = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=nmea-observatory',
@@ -139,6 +162,10 @@ def main():
     source = identified_source()
     assert source.startswith('rx:') and source.endswith(' simulated'), f'ADS-B模擬経路が模擬の受信部として名乗っていません: {source}'
     print(f'   本体は受信部 {source.split()[0]}（模擬）として受け付けました', flush=True)
+    system = system_status()
+    names = {c['name'] for c in system['watchdog']['containers']}
+    assert not system['watchdog']['error'] and 'nmea-observatory/app' in names, f'システム管理画面が監視役を読めません: {system["watchdog"]}'
+    print(f"   システム管理画面: コンテナ {len(names)} 件、DB {system['db']['bytes']:,} バイト", flush=True)
     if args.skip_recovery:
         return
 
