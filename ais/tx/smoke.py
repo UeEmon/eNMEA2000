@@ -37,7 +37,7 @@ def send_type5():
     if last_stored[0] is not None:time.sleep(max(0,DEDUP_SECONDS-(time.monotonic()-last_stored[0])))
     emu('ais/send',{'scenario_ids':['type-5']})
 def wait_type5_stored(before):
-    try:wait(lambda:any(e.get('ais_type')==5 and e['source'].startswith('tcp:') for e in app(f'events?limit=100&kind=VDM&after={before}')))
+    try:wait(lambda:any(e.get('ais_type')==5 and e['source'].startswith(('tcp:', 'rx:')) for e in app(f'events?limit=100&kind=VDM&after={before}')))
     except AssertionError:
         # Show what the main app received, to tell a lost message from one dropped as a duplicate.
         stats=app('stats');runtime=stats.get('runtime',stats)

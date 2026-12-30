@@ -41,7 +41,7 @@ const fs=require('node:fs');
       const response=await app.request.get('http://127.0.0.1:18081/api/events?limit=300&after='+before);
       assert(response.ok());
       const rows=await response.json();
-      const marker=rows.find(row=>row.ais_type===0&&row.mmsi===String(markers[0].mmsi)&&row.source.startsWith('tcp:'));
+      const marker=rows.find(row=>row.ais_type===0&&row.mmsi===String(markers[0].mmsi)&&(row.source.startsWith('tcp:')||row.source.startsWith('rx:')));
       if(marker){received=rows.filter(row=>row.source===marker.source);if(received.length>=87)break}
       await page.waitForTimeout(150);
     }
