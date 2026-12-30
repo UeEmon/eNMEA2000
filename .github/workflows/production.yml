@@ -12,6 +12,8 @@ jobs:
   production:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      HTTPS_PORT: '18443'       # 443 may be taken on the hosted runner; production.sh and smoke.py read it
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s ais/receiver/tests
