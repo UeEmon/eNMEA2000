@@ -791,3 +791,70 @@ def test_sign_in_failures_are_limited(client):
     assert c.post('/api/login',json={'token':'test-token-with-at-least-24-chars'}).status_code==429
     main.state.login_failures.clear()
     login(c)
+
+
+def _stamped(line, at):
+    from app.parser import checksum as cs
+    body = f'c:{int(at)}'
+    return ('\\' + body + '*' + cs(body) + '\\').encode() + line
+
+
+def test_site_time_stamps_and_lines_kept_during_an_outage(client):
+    from app.receivers import token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('site-t', 'T', 'real', token_hash('T'*24))
+    now = time.time()
+    with socket.create_connection(('127.0.0.1',main.state.relay.port),timeout=5) as out:
+        time.sleep(.1)
+        with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+            sock.sendall(_hello('site-t','T'*24)
+                         + _stamped(_padsb('B0AC20'), now - 600)         # kept during an outage: 10 min old
+                         + _stamped(_padsb('B0AC21'), now - 1)           # live
+                         + _stamped(_padsb('B0AC22'), now + 3600))       # clock an hour ahead: not believed
+            old=_wait_rows(c,'B0AC20');live=_wait_rows(c,'B0AC21');ahead=_wait_rows(c,'B0AC22')
+        out.settimeout(2)
+        relayed=b''
+        try:
+            while b'B0AC22' not in relayed: relayed+=out.recv(65536)
+        except socket.timeout: pass
+    from datetime import datetime
+    assert abs(datetime.fromisoformat(old[0]['received_at']).timestamp()-(now-600))<2 and old[0]['late'] is True
+    assert old[0]['site_delay_s']>=599 and old[0]['arrived_at']>old[0]['received_at']
+    assert 'late' not in live[0] and live[0]['site_delay_s']<5
+    assert ahead[0]['site_time_rejected'] is True and abs(datetime.fromisoformat(ahead[0]['received_at']).timestamp()-now)<5
+    assert b'B0AC20' not in relayed and b'B0AC21' in relayed and b'\\c:' not in relayed   # tags never go out
+    r={x['id']:x for x in c.get('/api/receivers').json()['receivers']}['site-t']
+    assert r['site_time_rejected']==1 and r['delay_s'] is not None
+    stats=c.get('/api/stats').json()['runtime']
+    assert stats['late_not_relayed']>=1 and stats['site_time_rejected']>=1
+
+
+def test_acknowledgements_for_receivers_that_ask(client):
+    from app.receivers import hello_line, token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('site-k', 'K', 'real', token_hash('K'*24))
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=5) as sock:
+        sock.sendall((hello_line('site-k','K'*24,'A')+'\r\n').encode()+_padsb('B0AC30')+_padsb('B0AC31',35.6))
+        data=b''
+        while b'$PENMA,2*' not in data: data+=sock.recv(100)          # within about a second
+    assert _wait_rows(c,'B0AC31')
+    with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=2) as sock:   # not asked: nothing comes back
+        sock.sendall(_hello('site-k','K'*24)+_padsb('B0AC32'))
+        assert _wait_rows(c,'B0AC32')
+        try: assert sock.recv(10)==b''
+        except socket.timeout: pass
+
+
+def test_lines_sent_again_after_a_lost_acknowledgement_are_stored_once(client):
+    from app.receivers import hello_line, token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('site-d', 'D', 'real', token_hash('D'*24))
+    line=_stamped(_padsb('B0AC40'), time.time()-100)
+    for _ in range(2):                                   # the receiver re-sends what was not acknowledged
+        with socket.create_connection(('127.0.0.1',main.TCP_PORT),timeout=5) as sock:
+            sock.sendall((hello_line('site-d','D'*24,'A')+'\r\n').encode()+line)
+            data=b''
+            while b'$PENMA,1*' not in data: data+=sock.recv(100)
+    time.sleep(.3)
+    assert len(c.get('/api/events?icao=B0AC40').json())==1
+    assert c.get('/api/stats').json()['runtime']['resent_duplicates']>=1

@@ -153,6 +153,32 @@ def check_https(port: int, root: Path) -> str:
         return f'{base} で証明書を検証して接続（アクセストークンでのログインは停止中）'
 
 
+KEPT = """
+import json, os, sys
+from app.store import Store
+since, until = sys.argv[1], sys.argv[2]
+rows = Store(os.environ['DATABASE_URL']).recent(limit=2000, icao='B0AC99')
+inside = [r for r in rows if since <= r['received_at'] <= until]
+print(json.dumps({'inside': len(inside), 'late': sum(1 for r in inside if r.get('late')),
+                  'arrived_after': all(r.get('arrived_at', '') > until for r in inside)}))
+"""
+
+
+def wait_kept(app: str, since: float, until: float) -> int:
+    """Rows of the test aircraft whose site receive time falls inside the outage: kept, stamped, marked late."""
+    from datetime import datetime, timezone
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+    out = {}
+    for _ in range(60):
+        out = json.loads(subprocess.run(['docker', 'exec', '-i', app, 'python', '-', iso(since), iso(until)], input=KEPT,
+                                        text=True, capture_output=True, check=True).stdout)
+        if out['inside'] >= (until - since) * 0.8:
+            break
+        time.sleep(2)
+    assert out['inside'] >= (until - since) * 0.8 and out['late'] == out['inside'] and out['arrived_after'], out
+    return out['inside']
+
+
 def identified_source() -> str:
     """The source the main app stored for the test aircraft (rx:<receiver id> once the receiver introduced itself)."""
     app = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=nmea-observatory',
@@ -180,6 +206,7 @@ def main():
     p.add_argument('--watchdog-port', type=int, default=8099)
     p.add_argument('--https-port', type=int, default=int(os.getenv('HTTPS_PORT', '443')))
     p.add_argument('--skip-recovery', action='store_true')
+    p.add_argument('--outage', type=int, default=60, help='seconds the main app is stopped in step 4')
     args = p.parse_args()
 
     feeder = Feeder(args.external_port)
@@ -216,6 +243,19 @@ def main():
     print('3. ADS-B受信部（receiver）を再起動しました。受信の自動再開を待ちます…', flush=True)
     time.sleep(5)
     print('   受信再開:', wait_raw(args.raw_port, 120), flush=True)
+
+    app = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=nmea-observatory',
+                 '--filter', 'label=com.docker.compose.service=app')
+    docker('stop', app)
+    down_at = time.time()                       # stopped (docker stop waits for the graceful shutdown)
+    print(f'4. 本体を{args.outage}秒止めて回線断を再現しました（受信部はその間の受信データを溜めます）…', flush=True)
+    time.sleep(args.outage)
+    up_at = time.time()
+    docker('start', app)
+    wait_for('main app healthy', lambda: health(app) == 'healthy', 180)
+    # Lines older than RELAY_MAX_AGE (30 s) when they arrive count as late; the last 30 s before the restart may not.
+    kept = wait_kept(app, down_at + 2, up_at - 30)
+    print(f'   回線断の間の受信 {kept} 件が現地の受信時刻で保存され、10120には出していません', flush=True)
     feeder.stop.set()
     print('OK')
 

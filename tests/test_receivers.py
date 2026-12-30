@@ -69,3 +69,11 @@ def test_adsb_one_receiver_per_aircraft():
     assert f.mark(d.parse(padsb(lat=35.54), 'rx:a'))['duplicate_of'] == 'rx:b'
     assert f.flagged == 2
     assert 'duplicate_of' not in AdsbDuplicateFilter(window=0).mark(d.parse(padsb(), 'rx:b'))
+
+
+def test_introduction_flags_and_acknowledgements():
+    line = receivers.hello_line('site-1', TOKEN, 'A')
+    assert receivers.parse_hello(line) == ('site-1', TOKEN) and receivers.hello_flags(line) == 'A'
+    assert receivers.hello_flags(receivers.hello_line('site-1', TOKEN)) == ''
+    assert receivers.hello_flags(line[:-2] + '00') == ''                 # a bad checksum has no flags
+    assert receivers.ack_line(42) == b'$PENMA,42*' + receivers.checksum('PENMA,42').encode() + b'\r\n'

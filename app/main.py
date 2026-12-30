@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import contextlib
 import hashlib
 import hmac
@@ -53,6 +54,12 @@ ADSB_DEDUP_SECONDS = float(os.getenv('ADSB_DEDUP_SECONDS', '10'))
 # off: receivers may introduce themselves ($PENMR, app.receivers). required: only introduced receivers, no UDP.
 RECEIVER_AUTH = os.getenv('RECEIVER_AUTH', 'off').strip().lower()
 if RECEIVER_AUTH not in ('off', 'required'): raise RuntimeError('RECEIVER_AUTH must be off or required')
+# Receive time stamped at the site (TAG block c:, app.receivers.split_tag): used when it is at most SITE_CLOCK_AHEAD
+# seconds ahead of this host and at most SITE_MAX_AGE old. Lines older than RELAY_MAX_AGE (sent after a line
+# outage) are stored with their own time but not passed on to the raw outputs (10120), which carry live data.
+SITE_CLOCK_AHEAD = float(os.getenv('SITE_CLOCK_AHEAD_SECONDS', '60'))
+SITE_MAX_AGE = float(os.getenv('SITE_MAX_AGE_HOURS', '168')) * 3600
+RELAY_MAX_AGE = float(os.getenv('RELAY_MAX_AGE_SECONDS', '30'))
 HELLO_TIMEOUT = float(os.getenv('RECEIVER_HELLO_TIMEOUT', '10'))
 # The setup token signs in as an administrator while on; turn it off once an administrator account exists.
 TOKEN_LOGIN = os.getenv('TOKEN_LOGIN', 'on').strip().lower()
@@ -80,7 +87,8 @@ class Runtime:
         self.metrics = {'datagrams':0, 'tcp_connections':0, 'tcp_sentences':0,
                         'queue_dropped':0, 'rejected_sources':0,
                         'socket_errors':0, 'db_errors':0, 'ws_dropped':0, 'last_received':None,
-                        'avr_frames':0, 'avr_rejected':0, 'receiver_rejected':0, 'udp_refused':0, 'stored':0}
+                        'avr_frames':0, 'avr_rejected':0, 'receiver_rejected':0, 'udp_refused':0, 'stored':0,
+                        'site_stamped':0, 'late_not_relayed':0, 'site_time_rejected':0, 'resent_duplicates':0}
         self.started_at = utcnow()
         self.monitor = None
         self.login_failures = {}    # address -> times of failed sign-ins
@@ -131,13 +139,16 @@ class Runtime:
             batch = [item]
             while len(batch) < 200 and not self.queue.empty(): batch.append(self.queue.get_nowait())
             rows = []
-            for raw, source, at in batch:
+            for raw, source, at, *extra in batch:
                 row = self.tag(self.decoder.parse(raw, source, at))
+                if extra and extra[0]: row.update(extra[0])
                 row = self.ais_dedup.mark(row, self.decoder.completed_parts)
                 rows.append(self.adsb_dedup.mark(row))
             # Relay before the DB write so the raw output keeps flowing even if storage fails.
             if self.relay:
-                try: self.relay.publish(rows)
+                live = [row for row in rows if not row.get('late')]
+                self.metrics['late_not_relayed'] += len(rows) - len(live)
+                try: self.relay.publish(live)
                 except Exception: log.exception('Raw output relay failed')
             # A cross-receiver AIS / ADS-B copy is relayed above but neither stored nor shown.
             rows = [row for row in rows if not row.get('duplicate_of')]
@@ -183,7 +194,8 @@ class UDP(asyncio.DatagramProtocol):
 async def introduce(reader, ip, port, channel):
     """Read the receiver's introduction ($PENMR) if it sends one.
 
-    Returns (source, first line still to be processed or None), or None when the connection must be closed.
+    Returns (source, first line still to be processed or None, acknowledgements wanted), or None when the
+    connection must be closed.
     """
     try:
         first = await asyncio.wait_for(reader.readline(), timeout=HELLO_TIMEOUT if RECEIVER_AUTH == 'required' else 120)
@@ -197,7 +209,7 @@ async def introduce(reader, ip, port, channel):
             state.metrics['receiver_rejected'] += 1
             log.warning('%s %s: closed, no receiver introduction ($PENMR)', channel, ip)
             return None
-        return anonymous, first
+        return anonymous, first, False
     parsed = receivers.parse_hello(text)
     known = None
     if parsed:
@@ -206,9 +218,41 @@ async def introduce(reader, ip, port, channel):
     if not known:
         state.metrics['receiver_rejected'] += 1
         log.warning('%s %s: unknown receiver or wrong token (%s)', channel, ip, parsed[0] if parsed else 'malformed')
-        return None if RECEIVER_AUTH == 'required' else (anonymous, None)
+        return None if RECEIVER_AUTH == 'required' else (anonymous, None, False)
     state.receiver_connected(known, ip, channel)
-    return receivers.source_of(known['id']), None
+    return receivers.source_of(known['id']), None, 'A' in receivers.hello_flags(text)
+
+RESENT_MEMORY = 50000      # stamped lines remembered per receiver to drop ones sent again after reconnecting
+
+def resent(receiver_id, site, text):
+    """True for a stamped line this receiver already delivered (it re-sends lines whose acknowledgement it missed)."""
+    if site is None or not receiver_id: return False
+    r = state.receivers.get(receiver_id)
+    if r is None: return False
+    seen = r.setdefault('seen', collections.OrderedDict())
+    key = hash((site, text.strip()))
+    if key in seen:
+        state.metrics['resent_duplicates'] += 1
+        return True
+    seen[key] = None
+    if len(seen) > RESENT_MEMORY: seen.popitem(last=False)
+    return False
+
+def site_time(site, receiver_id=None):
+    """(received_at, extra fields) for a line, from the site's time stamp when it is believable."""
+    arrived = utcnow()
+    if site is None: return arrived, None
+    delay = time.time() - site
+    r = state.receivers.get(receiver_id) if receiver_id else None
+    if not -SITE_CLOCK_AHEAD <= delay <= SITE_MAX_AGE:
+        state.metrics['site_time_rejected'] += 1
+        if r: r['site_time_rejected'] = r.get('site_time_rejected', 0) + 1
+        return arrived, {'site_time_rejected': True}
+    state.metrics['site_stamped'] += 1
+    if r: r['delay_s'] = round(delay, 1)
+    extra = {'arrived_at': arrived, 'site_delay_s': round(delay, 1)}
+    if delay > RELAY_MAX_AGE: extra['late'] = True
+    return datetime.fromtimestamp(site, timezone.utc).isoformat(), extra
 
 async def handle_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     peer = writer.get_extra_info('peername')
@@ -223,30 +267,61 @@ async def handle_tcp(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
     try:
         intro = await introduce(reader, ip, port, 'tcp')
         if not intro: return
-        source, line = intro
+        source, line, ack = intro
         receiver_id = receivers.receiver_of(source)
+        # Acknowledgements: a receiver keeps each line until the main app says it has it, because a TCP send that
+        # "succeeds" may still be lost when the main app goes away (no reset reaches the receiver).
+        received = acked = idle = 0
+        last_ack = time.monotonic()
+        async def acknowledge():
+            nonlocal acked, last_ack
+            if received > acked:
+                writer.write(receivers.ack_line(received))
+                await asyncio.wait_for(writer.drain(), 10)
+                acked, last_ack = received, time.monotonic()
         while True:
             if line is None:
                 try:
-                    line = await asyncio.wait_for(reader.readline(), timeout=120)
-                except (asyncio.TimeoutError, ValueError) as exc:
-                    if isinstance(exc, ValueError): state.metrics['socket_errors'] += 1
+                    line = await asyncio.wait_for(reader.readline(), timeout=1 if ack else 120)
+                except asyncio.TimeoutError:
+                    if ack:
+                        idle += 1
+                        await acknowledge()
+                        if idle < 120: continue
+                    break
+                except ValueError:
+                    state.metrics['socket_errors'] += 1
                     break
                 if not line: break
+                idle = 0
             text, line = line.decode('ascii', errors='replace'), None
-            if not state.enabled: continue
-            at = utcnow()
+            if not state.enabled:
+                received += 1           # dropped on purpose while receiving is stopped, but acknowledged
+                continue
+            site, text = receivers.split_tag(text)
+            if resent(receiver_id, site, text):
+                received += 1           # sent again after a lost acknowledgement: already have it
+                continue
+            at, extra = site_time(site, receiver_id)
             for raw in SENTENCE.findall(text) or [text]:
                 try:
-                    state.queue.put_nowait((raw[:8192], source, at))
+                    item = (raw[:8192], source, at, extra)
+                    # Lines kept during an outage arrive in a burst: wait for room (TCP slows the receiver down).
+                    if extra and extra.get('late'): await asyncio.wait_for(state.queue.put(item), 30)
+                    else: state.queue.put_nowait(item)
+                    arrived = extra['arrived_at'] if extra and 'arrived_at' in extra else at
                     state.metrics['tcp_sentences'] += 1
-                    state.metrics['last_received'] = at
+                    state.metrics['last_received'] = arrived
                     if receiver_id:
                         r = state.receivers[receiver_id]
                         r['sentences'] += 1
-                        r['last_received'] = at
-                except asyncio.QueueFull:
+                        r['last_received'] = arrived
+                except (asyncio.QueueFull, asyncio.TimeoutError):
                     state.metrics['queue_dropped'] += 1
+            received += 1
+            if ack and (received - acked >= 200 or time.monotonic() - last_ack >= 1): await acknowledge()
+    except (ConnectionError, asyncio.TimeoutError, OSError):
+        pass
     finally:
         state.metrics['tcp_connections'] -= 1
         if receiver_id: state.receiver_disconnected(receiver_id, 'tcp')
@@ -265,7 +340,7 @@ async def handle_avr(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
     try:
         intro = await introduce(reader, ip, port, 'avr')
         if not intro: return
-        source, line = intro
+        source, line, _ = intro
         receiver_id = receivers.receiver_of(source)
         while True:
             if line is None:
@@ -336,7 +411,8 @@ def system_reading():
                   'stored': m['stored'], 'raw_out': raw.get('raw_out_sentences', 0), 'avr_out': avr.get('raw_out_sentences', 0),
                   'queue_dropped': m['queue_dropped'], 'db_errors': m['db_errors'],
                   'raw_out_dropped': raw.get('raw_out_dropped', 0) + avr.get('raw_out_dropped', 0),
-                  'receiver_rejected': m['receiver_rejected'], 'rejected_sources': m['rejected_sources']},
+                  'receiver_rejected': m['receiver_rejected'], 'rejected_sources': m['rejected_sources'],
+                  'late_not_relayed': m['late_not_relayed'], 'site_time_rejected': m['site_time_rejected']},
             'r': {rid: r['sentences'] for rid, r in state.receivers.items()},
             'live': {rid: any(r['connections'].values()) for rid, r in state.receivers.items()},
             'g': {'tcp_connections': m['tcp_connections'], 'raw_clients': raw.get('raw_out_clients', 0),
@@ -619,7 +695,8 @@ async def receiver_list():
         rows.append({**r, 'connected': any(live.get('connections', {}).values()),
                      'connections': live.get('connections', {}), 'address': live.get('address'),
                      'connected_at': live.get('connected_at'), 'last_received': live.get('last_received'),
-                     'sentences': live.get('sentences', 0)})
+                     'sentences': live.get('sentences', 0), 'delay_s': live.get('delay_s'),
+                     'site_time_rejected': live.get('site_time_rejected', 0)})
     return {'receiver_auth': RECEIVER_AUTH, 'receivers': rows}
 
 @app.get('/system')
@@ -636,7 +713,8 @@ async def system_status():
         live = state.receivers.get(r['id'], {})
         receivers_now.append({**r, 'connected': any(live.get('connections', {}).values()),
                               'connections': live.get('connections', {}), 'address': live.get('address'),
-                              'last_received': live.get('last_received'), 'sentences': live.get('sentences', 0)})
+                              'last_received': live.get('last_received'), 'sentences': live.get('sentences', 0),
+                              'delay_s': live.get('delay_s'), 'site_time_rejected': live.get('site_time_rejected', 0)})
     db = await asyncio.to_thread(state.store.db_size)
     return {'now': utcnow(), 'started_at': state.started_at, 'rates': mon.current_rates() if mon else None,
             'counters': reading['c'], 'gauges': reading['g'], 'receivers': receivers_now,

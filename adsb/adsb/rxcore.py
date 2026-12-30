@@ -216,7 +216,7 @@ class Engine:
                 'note': 'running is process status, not proof of RF reception'}
 
 
-def hello_line(host, port, env=None):
+def hello_line(host, port, env=None, flags=''):
     """The introduction ($PENMR,id,token) for a TCP destination listed in RECEIVER_HELLO_TARGETS, else None.
 
     The main app knows the receiver by this ID (app.receivers). The token stays in the environment: it is never
@@ -227,11 +227,49 @@ def hello_line(host, port, env=None):
     targets = {t.strip().lower() for t in env.get('RECEIVER_HELLO_TARGETS', '').split(',') if t.strip()}
     if not receiver_id or not token or f'{host}:{port}'.lower() not in targets:
         return None
-    body = f'PENMR,{receiver_id},{token}'
+    body = f'PENMR,{receiver_id},{token}' + (f',{flags}' if flags else '')
     check = 0
     for c in body:
         check ^= ord(c)
     return f'${body}*{check:02X}\r\n'.encode()
+
+
+# The main app acknowledges lines ($PENMA,<count>); unacknowledged lines are sent again after reconnecting.
+ACK_TIMEOUT = float(os.getenv('RECEIVER_ACK_TIMEOUT', '40'))
+ACK_WINDOW = int(os.getenv('RECEIVER_ACK_WINDOW', '5000'))
+
+
+def ack_count(line):
+    """The count in the main app's $PENMA,<count>*hh acknowledgement (bytes), or None."""
+    try:
+        text = line.decode('ascii').strip()
+        body, given = text[1:].split('*')
+        check = 0
+        for c in body:
+            check ^= ord(c)
+        kind, count = body.split(',')
+        if text[0] == '$' and kind == 'PENMA' and f'{check:02X}' == given.upper():
+            return int(count)
+    except (ValueError, UnicodeDecodeError):
+        pass
+    return None
+
+
+# Lines for the main app wait here while the line to it is down (oldest dropped past this many).
+BUFFER_LINES = int(os.getenv('RECEIVER_BUFFER_LINES', '200000'))
+
+
+def tag_block(line, at):
+    """NMEA 4.10 TAG block with this site's receive time (UNIX seconds) in front of a sentence (bytes).
+
+    Only the main app gets it (it stores this time as the receive time and removes the block before passing the
+    sentence on); the other destinations get the sentence unchanged.
+    """
+    body = f'c:{int(at)}'
+    check = 0
+    for c in body:
+        check ^= ord(c)
+    return f'\\{body}*{check:02X}\\'.encode() + line
 
 
 class Destination:
@@ -245,11 +283,20 @@ class Destination:
         self.sent = self.dropped = self.failures = 0
         self.error = ''
         self.sock = None
+        # The main app (an introduction target): lines are stamped and kept across disconnects (keep()).
+        # AVR frames are only relayed live (never stored), so they are neither stamped nor kept.
+        self.main = (config.get('protocol') == 'tcp' and config.get('format', 'padsb') != 'avr'
+                     and hello_line(config['host'], config['port']) is not None)
+        self.backlog = collections.deque()
+        self.cond = threading.Condition()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
     def send(self, line):
         """Called by adsb.receiver.Receiver with one $PADSB sentence or AVR line."""
+        if self.main:
+            self.keep((line + '\r\n').encode())
+            return
         if not self.connected:
             self.dropped += 1
             return
@@ -272,7 +319,7 @@ class Destination:
             try:
                 if d['protocol'] == 'tcp':
                     self.sock = socket.create_connection((d['host'], d['port']), timeout=2)
-                    hello = hello_line(d['host'], d['port'])
+                    hello = hello_line(d['host'], d['port'], flags='A' if self.main else '')
                     if hello:
                         self.sock.sendall(hello)
                 else:
@@ -283,6 +330,9 @@ class Destination:
                 self.clear()
                 self.connected = True
                 self.error = ''
+                if self.main:
+                    self.send_backlog()
+                    continue
                 while not self.stop.is_set():
                     try:
                         stamp, data = self.queue.get(timeout=.2)
@@ -314,13 +364,72 @@ class Destination:
                     self.sock = None
             self.stop.wait(1)
 
+    def keep(self, data):
+        """The main app's destination: stamp the line and keep it until it is sent, even across a disconnect."""
+        with self.cond:
+            if len(self.backlog) >= BUFFER_LINES:
+                self.backlog.popleft()
+                self.dropped += 1
+            self.backlog.append(tag_block(data, time.time()))
+            self.cond.notify()
+
+    def send_backlog(self):
+        """Send the kept lines in order while connected, and forget them only once the main app acknowledges them.
+
+        A TCP send can "succeed" into the kernel's buffer and still be lost when the main app goes away without a
+        reset reaching us, so sent lines wait in `unacked` until $PENMA,<count> says the main app has them. On any
+        failure, or when no acknowledgement comes for ACK_TIMEOUT seconds, they go back to the front of the backlog
+        and are sent again after reconnecting (the main app may then get a few twice).
+        """
+        unacked = collections.deque()
+        sent_here = acked_here = 0
+        last_progress = time.monotonic()
+        pending = b''
+        batch = []
+        try:
+            while not self.stop.is_set():
+                if select.select([self.sock], [], [], 0)[0]:
+                    data = self.sock.recv(4096)
+                    if not data:
+                        raise ConnectionError('Peer closed connection')
+                    pending += data
+                    *lines, pending = pending.split(b'\r\n')
+                    for line in lines:
+                        count = ack_count(line)
+                        if count is not None and acked_here < count <= sent_here:
+                            for _ in range(count - acked_here):
+                                unacked.popleft()
+                            acked_here, last_progress = count, time.monotonic()
+                if unacked and time.monotonic() - last_progress > ACK_TIMEOUT:
+                    raise ConnectionError(f'no acknowledgement for {ACK_TIMEOUT:.0f} s')
+                if len(unacked) >= ACK_WINDOW:
+                    self.stop.wait(.05)
+                    continue
+                with self.cond:
+                    if not self.backlog:
+                        self.cond.wait(.2)
+                    batch = [self.backlog.popleft() for _ in range(min(len(self.backlog), 200))]
+                if not batch:
+                    continue
+                if not unacked:
+                    last_progress = time.monotonic()
+                self.sock.sendall(b''.join(batch))
+                unacked.extend(batch)
+                sent_here += len(batch)
+                self.sent += len(batch)
+                batch = []
+        finally:
+            with self.cond:
+                self.backlog.extendleft(reversed(list(unacked) + batch))
+
     def close(self):
         self.stop.set()
         self.thread.join(4)
 
     def status(self):
         return {**self.config, 'connected': self.connected, 'sent': self.sent,
-                'dropped': self.dropped, 'failures': self.failures, 'error': self.error}
+                'dropped': self.dropped, 'failures': self.failures, 'error': self.error,
+                'main': self.main, 'buffered': len(self.backlog)}
 
 
 class Router:

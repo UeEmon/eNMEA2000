@@ -31,7 +31,8 @@ import sys
 
 ID_RE = re.compile(r'[A-Za-z0-9_-]{1,32}')
 TOKEN_RE = re.compile(r'[A-Za-z0-9_-]{16,128}')
-HELLO_RE = re.compile(r'^\$PENMR,([^,*]*),([^,*]*)\*([0-9A-Fa-f]{2})\s*$')
+# $PENMR,<id>,<token>[,<flags>]*hh. Flag A: the receiver wants $PENMA,<lines received>*hh acknowledgements.
+HELLO_RE = re.compile(r'^\$PENMR,([^,*]*),([^,*]*)(?:,([A-Z]*))?\*([0-9A-Fa-f]{2})\s*$')
 KINDS = ('real', 'simulated')
 
 
@@ -46,9 +47,21 @@ def checksum(body: str) -> str:
     return f'{value:02X}'
 
 
-def hello_line(receiver_id: str, token: str) -> str:
-    body = f'PENMR,{receiver_id},{token}'
+def hello_line(receiver_id: str, token: str, flags: str = '') -> str:
+    body = f'PENMR,{receiver_id},{token}' + (f',{flags}' if flags else '')
     return f'${body}*{checksum(body)}'
+
+
+def hello_flags(text: str) -> str:
+    """The flags of a well-formed introduction ('' when none)."""
+    match = HELLO_RE.match(text.strip())
+    return (match.group(3) or '') if match and parse_hello(text) else ''
+
+
+def ack_line(count: int) -> bytes:
+    """The main app's acknowledgement: this many lines of the connection have been received (queued)."""
+    body = f'PENMA,{count}'
+    return f'${body}*{checksum(body)}\r\n'.encode()
 
 
 def is_hello(text: str) -> bool:
@@ -60,8 +73,8 @@ def parse_hello(text: str):
     match = HELLO_RE.match(text.strip())
     if not match:
         return None
-    receiver_id, token, given = match.groups()
-    if checksum(f'PENMR,{receiver_id},{token}') != given.upper():
+    receiver_id, token, flags, given = match.groups()
+    if checksum(f'PENMR,{receiver_id},{token}' + (f',{flags}' if flags is not None else '')) != given.upper():
         return None
     if not ID_RE.fullmatch(receiver_id) or not TOKEN_RE.fullmatch(token):
         return None
@@ -74,6 +87,33 @@ def verify(registry: dict, receiver_id: str, token: str):
     if not known or not hmac.compare_digest(known['token_hash'], token_hash(token)):
         return None
     return known
+
+
+TAG_RE = re.compile(r'^\\([^\\*]*)\*([0-9A-Fa-f]{2})\\')
+
+
+def split_tag(text: str):
+    """(site receive time as UNIX seconds or None, the line without its NMEA 4.10 TAG block).
+
+    Receivers put \\c:<UNIX seconds>*hh\\ in front of each sentence for the main app (time stamped where it was
+    received, so lines kept during a line outage keep their own time). A block with a wrong checksum is removed
+    but its time is not used. Milliseconds (c: above 1e11) are accepted too.
+    """
+    m = TAG_RE.match(text)
+    if not m:
+        return None, text
+    rest = text[m.end():]
+    if checksum(m.group(1)) != m.group(2).upper():
+        return None, rest
+    for field in m.group(1).split(','):
+        key, _, value = field.partition(':')
+        if key == 'c':
+            try:
+                at = float(value)
+            except ValueError:
+                return None, rest
+            return (at / 1000 if at > 1e11 else at), rest
+    return None, rest
 
 
 def source_of(receiver_id: str) -> str:

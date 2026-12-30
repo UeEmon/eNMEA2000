@@ -43,7 +43,7 @@ function parts(){
   const list=[];
   real.forEach((r,i)=>list.push({id:'rx:'+r.id,col:0,row:i,title:r.name||r.id,sub:`${r.id} · ${r.address||'未接続'}`,state:receiverState(r),
     detail:[['受信部ID',r.id],['名前',r.name],['種別','実受信部'],['接続',r.connected?Object.entries(r.connections).filter(([,n])=>n).map(([k,n])=>`${k.toUpperCase()} ${n}`).join('・'):'未接続'],
-      ['接続元',r.address||'—'],['最終受信',time(r.last_received)+'（'+ago(r.last_received)+'）'],['受信（/分）',num(receiverRate(r.id),1)],['受信（起動後の累計）',num(r.sentences)],['登録日時',time(r.created_at)]],
+      ['接続元',r.address||'—'],['最終受信',time(r.last_received)+'（'+ago(r.last_received)+'）'],['受信（/分）',num(receiverRate(r.id),1)],['現地の受信時刻との差',r.delay_s==null?'—（時刻なし）':num(r.delay_s,1)+' 秒'+(r.delay_s>30?'（溜めていた分を送信中）':'')],['時刻のずれで不採用',num(r.site_time_rejected)],['受信（起動後の累計）',num(r.sentences)],['登録日時',time(r.created_at)]],
     edge:{to:'app',state:receiverState(r),label:r.connected?num(receiverRate(r.id))+' /分':'未接続'}}));
   if(!real.length)list.push({id:'rx:none',col:0,row:0,title:'受信部（未登録）',sub:'python -m app.receivers で登録',state:'off',
     detail:[['状態','登録された実受信部はありません'],['登録','docker compose -p nmea-observatory exec app python -m app.receivers set <ID>']],
@@ -141,7 +141,7 @@ function drawContainers(){const body=$('containerRows');body.replaceChildren();c
     cell(tr,u?u.cpu_percent.toFixed(1)+'%':'—');cell(tr,u?bytes(u.memory_bytes):'—');cell(tr,u?`↓${bytes(u.net_rx_bytes)} ↑${bytes(u.net_tx_bytes)}`:'—');
     cell(tr,c.restarts_in_window?c.restarts_in_window+'回（1時間）':'—');cell(tr,c.status||'');body.append(tr)}
   if(!(wd.containers||[]).length){const tr=document.createElement('tr');const td=cell(tr,wd.configured?'監視役から一覧を受け取れません。':'監視役が動いていないため、コンテナの一覧はありません（deploy/production.sh で起動すると表示します）。');td.colSpan=7;body.append(tr)}}
-const KIND={watchdog_reachable:'ok',restarted:'bad',gave_up:'bad',restart_failed:'bad',recovered:'ok',started:'off',receiver_connected:'ok',receiver_disconnected:'warn',
+const KIND={late_not_relayed:'warn',site_time_rejected:'warn',watchdog_reachable:'ok',restarted:'bad',gave_up:'bad',restart_failed:'bad',recovered:'ok',started:'off',receiver_connected:'ok',receiver_disconnected:'warn',
   db_errors:'bad',queue_dropped:'warn',raw_out_dropped:'warn',receiver_rejected:'warn',watchdog_unreachable:'bad'};
 function drawEvents(){const body=$('eventRows');body.replaceChildren();const events=hist?.events||[];$('eventCount').textContent=events.length+'件';
   for(const e of events){const tr=document.createElement('tr');cell(tr,time(e.at));cell(tr,e.by);cell(tr,e.subject);
