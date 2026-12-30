@@ -3,10 +3,13 @@
 The feeder connects over TCP and sends the ``$PADSB`` sentence of adsb.mapping, one per line,
 about once a second per aircraft. The simulator puts the aircraft on the air like its own:
 AVR -> I/Q -> receiver -> eNMEA2000. Bad lines are skipped; nothing is sent back.
-Used by KAI-ORCAS for its simulated aircraft. No login: the compose file binds the port to localhost.
+Used by SIN-ORCAS (formerly KAI-ORCAS) for its simulated aircraft. No login: the compose file binds the port to
+localhost. When it is opened to the LAN (ADSB_EXTERNAL_BIND), ADSB_EXTERNAL_ALLOW_CIDRS limits the senders.
 """
 from __future__ import annotations
 
+import ipaddress
+import os
 import socketserver
 import sys
 import threading
@@ -38,11 +41,35 @@ def parse_padsb(line: str) -> dict:
     return row
 
 
-def serve(sim, port: int, host: str = '0.0.0.0') -> socketserver.ThreadingTCPServer:
+def allowed_networks(text: str) -> list:
+    """ADSB_EXTERNAL_ALLOW_CIDRS: comma-separated networks; empty allows every sender."""
+    return [ipaddress.ip_network(v.strip(), strict=False) for v in text.split(',') if v.strip()]
+
+
+def is_allowed(address: str, networks: list) -> bool:
+    if not networks:
+        return True
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return any(ip in net for net in networks)
+
+
+def serve(sim, port: int, host: str = '0.0.0.0', allow: list | None = None) -> socketserver.ThreadingTCPServer:
+    if allow is None:
+        allow = allowed_networks(os.getenv('ADSB_EXTERNAL_ALLOW_CIDRS', ''))
+
     class Handler(socketserver.StreamRequestHandler):
         timeout = IDLE_TIMEOUT_S
 
         def handle(self):
+            if not is_allowed(self.client_address[0], allow):
+                print(f'external {self.client_address[0]}: not in ADSB_EXTERNAL_ALLOW_CIDRS, closed',
+                      file=sys.stderr, flush=True)
+                return
             reported = False
             try:
                 while True:

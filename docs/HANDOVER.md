@@ -84,6 +84,8 @@ Composeプロジェクトは本体（ルート）、AIS（`ais/compose.yaml`、`
 
 ## 4. Docker環境を展開する手順
 
+常設のLinux機で実運用する場合は、本節の `Loop-Back.sh`（試験用）ではなく [実運用構成](../deploy/README.md) の `bash deploy/production.sh` を使います（AIS試験系なし、自動復旧つき）。
+
 ### 前提
 
 Docker Desktop（Linuxコンテナ）またはDocker Engine、Compose v2、Git、Bashが必要です。Mac Apple Silicon／Intel、Linuxを対象とし、Windowsの一括起動はWSLのBashとDocker Desktop連携を使用します。初回のイメージ取得・ビルドにはインターネットが必要です。一括起動にホストPython／Node.jsは不要です。

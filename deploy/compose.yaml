@@ -1,0 +1,29 @@
+# Operations stack of the production layout (deploy/production.sh starts it):
+#   watchdog: restarts eNMEA2000 containers that are running but unhealthy, records restarts and give-ups,
+#             and serves them on 127.0.0.1:8099 (GET /status) for the system management page.
+# It needs the Docker socket to read the containers and restart them. Only the projects listed in
+# WATCHDOG_PROJECTS are touched, so other apps on the same host are left alone.
+name: enmea-ops
+services:
+  watchdog:
+    build: watchdog
+    image: enmea-watchdog:local
+    restart: unless-stopped
+    init: true
+    environment:
+      WATCHDOG_PROJECTS: ${WATCHDOG_PROJECTS:-nmea-observatory,enmea-adsb,enmea-ais}
+      WATCHDOG_INTERVAL: ${WATCHDOG_INTERVAL:-10}
+      WATCHDOG_MAX_RESTARTS: ${WATCHDOG_MAX_RESTARTS:-3}
+      WATCHDOG_WINDOW: ${WATCHDOG_WINDOW:-3600}
+      WATCHDOG_BACKOFF: ${WATCHDOG_BACKOFF:-60}
+      WATCHDOG_NOTIFY_URL: ${WATCHDOG_NOTIFY_URL:-}
+    ports:
+      - "127.0.0.1:${WATCHDOG_PORT:-8099}:8099/tcp"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - watchdog-data:/data
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+volumes:
+  watchdog-data:

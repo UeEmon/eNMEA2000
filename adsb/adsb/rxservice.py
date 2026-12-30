@@ -145,17 +145,30 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {'error': 'Not found'})
 
 
-def resume(timeout=120):
-    """Reception that was running before a restart starts again once the receiver answers."""
-    deadline = time.monotonic() + timeout
-    while router.config['running'] and time.monotonic() < deadline:
+KEEP_RUNNING_INTERVAL = float(os.environ.get('SDR_KEEP_RUNNING_INTERVAL', '10'))
+
+
+def ensure_running():
+    """Start reception again when it should run but the receiver container came back stopped
+    (after a restart of the receiver, the router or the whole host). Returns True when it started it."""
+    with control_lock:
+        if not router.config['running']:
+            return False
+        if agent('/status').get('state') != 'stopped':
+            return False
+        agent('/start', router.config)
+        return True
+
+
+def keep_running():
+    """Reception that was running keeps running: checked at start and then every KEEP_RUNNING_INTERVAL s."""
+    while True:
         try:
-            with control_lock:
-                if router.config['running']:
-                    agent('/start', router.config)
-            return
+            if ensure_running():
+                print('reception started again after a restart', flush=True)
         except (OSError, ValueError):
-            time.sleep(2)
+            pass                                   # receiver not answering yet: try again
+        time.sleep(KEEP_RUNNING_INTERVAL)
 
 
 def receive():
@@ -176,7 +189,7 @@ def main():
                              'Run python3 adsb/setup.py.')
         router = Router(os.environ.get('SDR_DATA', '/data'))
         threading.Thread(target=receive, daemon=True).start()
-        threading.Thread(target=resume, daemon=True).start()
+        threading.Thread(target=keep_running, daemon=True).start()
     server = ThreadingHTTPServer(('0.0.0.0', 8001 if ROLE == 'receiver' else 8002), Handler)
 
     def shutdown(*_):

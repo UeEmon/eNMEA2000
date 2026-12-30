@@ -1,0 +1,21 @@
+# Installed by deploy/install-systemd.sh, which replaces @ROOT@ with the repository path.
+[Unit]
+Description=eNMEA2000 (production layout)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=@ROOT@
+ExecStart=/usr/bin/env bash @ROOT@/deploy/production.sh start
+ExecStop=/usr/bin/env bash @ROOT@/deploy/production.sh stop
+TimeoutStartSec=1200
+TimeoutStopSec=300
+# Docker or the network not ready yet after a power cut: try again.
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

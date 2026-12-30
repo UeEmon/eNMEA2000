@@ -1,0 +1,41 @@
+name: Production layout
+on:
+  push:
+    branches: [main, codex/**]
+    paths: ['deploy/**', 'compose.yaml', 'Dockerfile', 'app/**', 'adsb/**', 'scripts/**', '.github/workflows/production.yml']
+  pull_request:
+    paths: ['deploy/**', 'compose.yaml', 'Dockerfile', 'app/**', 'adsb/**', 'scripts/**', '.github/workflows/production.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  production:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s ais/receiver/tests
+      - run: python3 scripts/setup.py && python3 adsb/setup.py
+      # Inputs, outputs and the A/C port limited to the Docker networks and the runner itself.
+      - run: |
+          cat >> .env <<'EOF'
+          UDP_ALLOW_CIDRS=172.16.0.0/12,127.0.0.1/32
+          RAW_OUT_BIND=0.0.0.0
+          RAW_OUT_ALLOW_CIDRS=172.16.0.0/12,127.0.0.1/32
+          ADSB_EXTERNAL_BIND=0.0.0.0
+          ADSB_EXTERNAL_ALLOW_CIDRS=172.16.0.0/12,127.0.0.1/32
+          WATCHDOG_BACKOFF=20
+          EOF
+      - run: bash deploy/production.sh
+      - run: bash deploy/production.sh status
+      # A/C like SIN-ORCAS -> main raw output, a hung container restarted by the watchdog, reception resumed.
+      - run: python3 deploy/smoke.py
+      - run: bash deploy/production.sh status
+        if: always()
+      - if: failure()
+        run: |
+          docker compose logs --tail=80
+          docker compose -f adsb/compose.yaml logs --tail=80
+          docker compose --env-file .env -f deploy/compose.yaml logs --tail=80
+      - if: always()
+        run: bash deploy/production.sh stop

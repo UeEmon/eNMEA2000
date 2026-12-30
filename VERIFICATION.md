@@ -1,5 +1,13 @@
 # 検証記録
 
+2026-12-30：実運用構成（`deploy/`）と自動復旧の確認。
+
+| 項目 | 結果 |
+|---|---|
+| pytest | 監視役（`tests/test_watchdog.py`）、受信部の受信自動再開（AIS・ADS-B）、30010の接続元制限、AIS送信模擬部の変調状態の保持を含め成功 |
+| Docker Engine（Linux、クラウドの作業環境） | `bash deploy/production.sh` で本体・ADS-B模擬経路・監視役が起動。`python3 deploy/smoke.py` で、30010へ送ったA/Cが本体のTCP 10120に出ること、プロセスを止めた受信部を監視役が再起動してhealthyに戻ること、受信部の再起動後に受信が自動で再開することを確認。作業環境からDebianのパッケージ取得ができないため、ADS-Bイメージの `rtl-sdr` を外してビルドした（USB直結以外には影響しない）。CIでは外さずに同じ試験を行う（`.github/workflows/production.yml`） |
+| 実機の常設Linux機・systemd・停電復帰 | 未確認 |
+
 2026-10-03：AIS全Type対応の追加確認。
 
 | 項目 | 結果 |

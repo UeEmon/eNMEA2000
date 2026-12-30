@@ -1,0 +1,10 @@
+# Production override of adsb/compose.yaml (deploy/production.sh applies it):
+# the ADS-B chain only carries aircraft sent by other programs (SIN-ORCAS) to the external input (30010).
+# The simulator's own fleet starts empty and is kept in its own file, so test aircraft from the
+# Loop-Back.sh layout never reach the production map. Aircraft can still be added on the simulator page.
+services:
+  simulator:
+    command: ["python", "-m", "adsb.simulator", "--tcp", "30002",
+              "--count", "0", "--lat", "${ADSB_LAT:-35.5494}",
+              "--lon", "${ADSB_LON:-139.7798}", "--radius", "${ADSB_RADIUS_NM:-60}",
+              "--web", "8091", "--external-tcp", "30010", "--state", "/data/fleet-production.json"]
