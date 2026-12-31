@@ -65,6 +65,13 @@ HELLO_TIMEOUT = float(os.getenv('RECEIVER_HELLO_TIMEOUT', '10'))
 # The setup token signs in as an administrator while on; turn it off once an administrator account exists.
 TOKEN_LOGIN = os.getenv('TOKEN_LOGIN', 'on').strip().lower()
 if TOKEN_LOGIN not in ('on', 'off'): raise RuntimeError('TOKEN_LOGIN must be on or off')
+# on: visitors who have not signed in may look at the live screen, and see only the rows of receivers registered as
+# simulated. Everything not in PUBLIC_READS (writes, exports, watchlist, files, administration) still needs sign-in.
+PUBLIC_VIEW = os.getenv('PUBLIC_VIEW', 'off').strip().lower()
+if PUBLIC_VIEW not in ('on', 'off'): raise RuntimeError('PUBLIC_VIEW must be on or off')
+PUBLIC_READS = ('/api/me', '/api/stats', '/api/events')
+PUBLIC_VIEW_MAX = int(os.getenv('PUBLIC_VIEW_MAX', '100'))     # visitors' live connections at the same time
+GUEST = {'name': '', 'role': 'guest'}
 LOGIN_FAILURES, LOGIN_WINDOW = 5, 300.0     # sign-in failures per address before it is refused for the window
 # Users (利用者) may read, export and keep the watchlist; everything else under /api/ is for administrators.
 ADMIN_READS = ('/api/system', '/api/accounts', '/api/receivers')
@@ -101,6 +108,9 @@ class Runtime:
         self.monitor = None
         self.login_failures = {}    # address -> times of failed sign-ins
         self.account_cache = (0.0, {})
+        self.guests = 0             # visitors' live connections
+        self.guest_stats = (0.0, None)
+        self.guest_stats_lock = asyncio.Lock()
         self.enabled = True
         self.transport = None
         self.tcp_server = None
@@ -498,6 +508,12 @@ def session_of(cookie):
 
 def authorized(cookie): return session_of(cookie) is not None
 
+def guest_may(method, path): return PUBLIC_VIEW == 'on' and method in ('GET', 'HEAD') and path in PUBLIC_READS
+
+def guest_rows(rows):
+    """What a visitor may see of these rows: the simulated ones, without the watchlist's names."""
+    return [{k: v for k, v in row.items() if k != 'watch_alerts'} for row in rows if row.get('simulated') is True]
+
 def needs_admin(method, path):
     if method in ('GET', 'HEAD'): return path.startswith(ADMIN_READS)
     return not path.startswith(USER_WRITES)
@@ -533,6 +549,7 @@ class WatchVessel(BaseModel):
 async def access(request, call_next):
     if request.url.path.startswith('/api/') and request.url.path != '/api/login':
         session = session_of(request.cookies.get('session'))
+        if not session and guest_may(request.method, request.url.path): session = GUEST
         if not session: return JSONResponse({'detail':'ログインが必要です'}, 401)
         if needs_admin(request.method, request.url.path) and session['role'] != 'admin':
             return JSONResponse({'detail':'管理者のみの操作です'}, 403)
@@ -592,7 +609,8 @@ async def login(request: Request):
 @app.get('/api/me')
 async def me(request: Request):
     s = request.state.session
-    return {**s, 'role_label': accounts.ROLE_LABEL[s['role']], 'token_login': TOKEN_LOGIN == 'on',
+    if s is GUEST: return {**s, 'role_label': '閲覧のみ', 'setup_token': False, 'public_view': True}
+    return {**s, 'public_view': PUBLIC_VIEW == 'on', 'role_label': accounts.ROLE_LABEL[s['role']], 'token_login': TOKEN_LOGIN == 'on',
             'setup_token': s['name'] == accounts.TOKEN_USER}
 
 class PasswordChange(BaseModel):
@@ -699,8 +717,23 @@ async def receiver_remove(request: Request, receiver_id: str):
 async def logout():
     response = JSONResponse({'ok':True}); response.delete_cookie('session'); return response
 
+async def guest_stats():
+    """The counters a visitor's screen shows, read from the database at most every 2 s for all visitors together."""
+    async with state.guest_stats_lock:
+        at, body = state.guest_stats
+        if body is None or time.monotonic() - at > 2:
+            full = await all_stats()
+            body = {k: full[k] for k in ('total', 'statuses', 'types', 'queue_size', 'udp_enabled', 'udp_port', 'tcp_port',
+                                         'ais_pending', 'ais_expired', 'ais_duplicates', 'adsb_duplicates')}
+            body['runtime'] = {k: full['runtime'][k] for k in ('datagrams', 'tcp_connections', 'queue_dropped', 'db_errors', 'ws_dropped')}
+            state.guest_stats = (time.monotonic(), body)
+        return body
+
 @app.get('/api/stats')
-async def stats():
+async def stats(request: Request):
+    return await (guest_stats() if request.state.session is GUEST else all_stats())
+
+async def all_stats():
     state.decoder.expire()
     return {**await asyncio.to_thread(state.store.stats), 'runtime':dict(state.metrics),
             'queue_size':state.queue.qsize(), 'udp_enabled':state.enabled, 'udp_port':UDP_PORT,
@@ -817,9 +850,13 @@ async def put_retention(payload: RetentionSettings):
     return {**state.retention, 'last':state.retention_last}
 
 @app.get('/api/events')
-async def events(limit: int=Query(200,ge=1,le=2000), before:int|None=None, source:str|None=None,
+async def events(request: Request, limit: int=Query(200,ge=1,le=2000), before:int|None=None, source:str|None=None,
                  kind:str|None=None, mmsi:str|None=None, after:int|None=None,
                  icao:str|None=Query(None,pattern=r'^[0-9A-F]{6}$')):
+    if request.state.session is GUEST:
+        sources = [receivers.source_of(r['id']) for r in await asyncio.to_thread(state.store.receivers) if r['kind'] == 'simulated']
+        if source: sources = [s for s in sources if s == source]
+        return guest_rows(await asyncio.to_thread(state.store.recent, min(limit, 500), before, None, kind, mmsi, after, icao, sources))
     return await asyncio.to_thread(state.store.recent, limit, before, source, kind, mmsi, after, icao)
 
 @app.get('/api/watchlist')
@@ -974,19 +1011,26 @@ async def export(fmt:str, source:str|None=None, mmsi:str|None=None,
 
 @app.websocket('/ws')
 async def ws(socket: WebSocket):
-    if not session_of(socket.cookies.get('session')) or not origin_ok(socket.headers):
+    guest = not session_of(socket.cookies.get('session'))
+    if (guest and PUBLIC_VIEW != 'on') or not origin_ok(socket.headers):
         await socket.close(code=1008); return
-    await socket.accept()
+    if guest and state.guests >= PUBLIC_VIEW_MAX:
+        await socket.close(code=1013); return
+    state.guests += guest
     q=asyncio.Queue(maxsize=32); state.clients.add(q)
     try:
+        await socket.accept()
         await socket.send_json({'type':'hello'})
-        while session_of(socket.cookies.get('session')):
+        while guest or session_of(socket.cookies.get('session')):
             try: msg=await asyncio.wait_for(q.get(),15)
             except asyncio.TimeoutError: msg={'type':'heartbeat'}
+            if guest and msg['type'] == 'events':
+                msg = {'type':'events', 'rows':guest_rows(msg['rows']), 'alerts':[]}
+                if not msg['rows']: continue
             await asyncio.wait_for(socket.send_json(msg),10)
     except (WebSocketDisconnect, RuntimeError, asyncio.TimeoutError): pass
     finally:
-        state.clients.discard(q)
+        state.clients.discard(q); state.guests -= guest
         with contextlib.suppress(Exception): await socket.close()
 
 app.mount('/static', StaticFiles(directory=Path(__file__).parent/'static'), name='static')

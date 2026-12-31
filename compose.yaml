@@ -37,6 +37,9 @@ services:
       ADSB_DEDUP_SECONDS: ${ADSB_DEDUP_SECONDS:-10}
       # off: receivers may introduce themselves; required: only registered receivers, no UDP (python -m app.receivers)
       RECEIVER_AUTH: ${RECEIVER_AUTH:-off}
+      # on: visitors may look without signing in, and see only receivers registered as simulated (deploy/README.md)
+      PUBLIC_VIEW: ${PUBLIC_VIEW:-off}
+      PUBLIC_VIEW_MAX: ${PUBLIC_VIEW_MAX:-100}
       # Lines stamped at the site and older than this on arrival (kept during a line outage) are stored, not relayed.
       RELAY_MAX_AGE_SECONDS: ${RELAY_MAX_AGE_SECONDS:-30}
       # DDS output to SIN-ORCAS (app/dds.py): the domain (SIN-ORCAS's operations interface is 20; empty: off) and the

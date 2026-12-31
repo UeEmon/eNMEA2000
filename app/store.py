@@ -193,8 +193,10 @@ class Store:
             row=c.execute(query).first()
             return dict(json.loads(row.payload),id=row.id) if row else None
 
-    def recent(self, limit=200, before=None, source=None, kind=None, mmsi=None, after=None, icao=None):
+    def recent(self, limit=200, before=None, source=None, kind=None, mmsi=None, after=None, icao=None, simulated_of=None):
         query = select(self.events)
+        if simulated_of is not None:     # only rows marked simulated, from these sources
+            query = query.where(self.events.c.source.in_(simulated_of), self.events.c.payload.like('%"simulated": true%'))
         for col, value in [('source',source),('sentence_type',kind),('mmsi',mmsi),('icao',icao)]:
             if value: query = query.where(self.events.c[col] == value)
         if before: query = query.where(self.events.c.id < before)
