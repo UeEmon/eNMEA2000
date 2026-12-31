@@ -85,7 +85,7 @@ def adsb_destinations(existing, extra=''):
 
 
 def configure(stage):
-    port = {'main': 80, 'emulator': 8090, 'receiver': 8002,
+    port = {'main': 80, 'emulator': 8090, 'emulator-start': 8090, 'receiver': 8002,
             'transmitter-config': 80, 'transmitter-start': 80,
             'adsb-receiver': 8002, 'adsb-transmitter-start': 8080, 'adsb-transmitter-stop': 8080}[stage]
     headers = {'Content-Type': 'application/json'}
@@ -113,6 +113,11 @@ def configure(stage):
         api('udp/start', {})
     elif stage == 'emulator':
         api('output', {'protocol': 'tcp', 'host': 'host.docker.internal', 'port': 10113})
+    elif stage == 'emulator-start':
+        # Start the NMEA simulator with the settings saved on its screen, unless it already runs.
+        status = api('status')
+        if not status.get('active'):
+            api('start', status['config'])
     elif stage == 'transmitter-config':
         api('config', {'amplitude': 0.65, 'noise': 0, 'offset': 0, 'corrupt': False})
     elif stage == 'receiver':

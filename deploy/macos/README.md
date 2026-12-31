@@ -114,3 +114,5 @@ bash deploy/macos/install-launchd.sh cloud
 ```
 
 戻すときは `bash deploy/macos/install-tunnel.sh uninstall` と `bash deploy/macos/install-launchd.sh loopback` です。
+
+`cloud` のログイン時の起動では、本体を止めたまま、受信部の連接設定（Loop-Back.sh と同じもの）をトンネルあてにかけ直し、AIS・ADS-Bのシミュレータを動かします（AISシミュレータは画面に保存された設定で始めます）。
