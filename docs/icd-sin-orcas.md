@@ -68,11 +68,29 @@ SIN-ORCAS 側は外部連携ゲートウェイが `GATEWAY_ENMEA_BUS=dds` で読
 WITH_DDS=1          # Cyclone DDS 入りのイメージを作る（Apple Silicon ではソースからビルドするので初回は数分かかる）
 DDS_DOMAIN=20
 DDS_BIND=0.0.0.0
-CYCLONEDDS_URI=<CycloneDDS><Domain Id="any"><General><AllowMulticast>false</AllowMulticast><ExternalNetworkAddress>192.168.10.10</ExternalNetworkAddress></General><Discovery><ParticipantIndex>0</ParticipantIndex><Peers><Peer Address="192.168.10.20"/></Peers></Discovery></Domain></CycloneDDS>
+CYCLONEDDS_URI=<CycloneDDS><Domain Id="any"><General><AllowMulticast>false</AllowMulticast><MaxMessageSize>1400B</MaxMessageSize><FragmentSize>1200B</FragmentSize><ExternalNetworkAddress>192.168.10.10</ExternalNetworkAddress></General><Discovery><ParticipantIndex>0</ParticipantIndex><Peers><Peer Address="192.168.10.20"/></Peers></Discovery></Domain></CycloneDDS>
 ```
 
+`MaxMessageSize`・`FragmentSize` は、DDS のメッセージを 1 つの UDP パケットに収まる大きさに分けさせる設定です。DDS Security の認証では証明書を
+送るので、既定（約 14 KB）のままだと IP で分割された大きなパケットになり、Docker の NAT を通るときに落ちて認証が終わりません。SIN-ORCAS 側の
+`CYCLONEDDS_URI` にも同じ 2 つを入れます（Security なしなら、なくても動きます）。
+
 試験の範囲: 型が IDL の写しと同じ項目・順であること、受信の行から船・航空機の最新を作ること、Cyclone DDS で同じホストの別の参加者へ届き、後から加わった読み手にも届き、古い機体が破棄されること、SIN-ORCAS のゲートウェイの読み手（`aqua_drift.gateway.enmea_dds`）へ届くことを確かめています。
-別ホストの間（Docker のネットワーク・LAN を越える発見）と DDS Security つきの接続は、まだ実機で確かめていません。
+
+実機での確認（2026-12-31「実機で確認」「LANをまたぐ確認」）: 本体（`WITH_DDS=1` のイメージ）から SIN-ORCAS の外部連携ゲートウェイ（`GATEWAY_ENMEA_BUS=dds`）へ、
+次の構成で船と航空機が届き、ゲートウェイを後から起動し直しても今いる分が届くことを確かめました。
+
+| 構成 | 結果 |
+|---|---|
+| イメージのビルド（Apple Silicon・Intel の Mac） | どちらも成功（Intel で約 3 分） |
+| 同じ Docker ネットワーク（マルチキャストなし、`Peers` だけ） | 届く |
+| ルーターでつないだ別のサブネット（マルチキャストなし） | 届く |
+| LAN の 2 台（Intel Mac の本体 ↔ Apple Silicon Mac のゲートウェイ）、両方 Docker の NAT 越しで上の設定例の形 | 届く |
+| 上の LAN 構成で DDS Security（身元 `enmea2000`・`external-gateway`） | `MaxMessageSize`・`FragmentSize` を入れれば届く。入れないと認証が止まって届かない |
+| DDS Security で、本体が Security なし・身元が権限外（`watchdog`） | ねらいどおり拒否される |
+
+注意: 両方が同じ `ExternalNetworkAddress` を名乗ると（1 台のホストで両方を `host.docker.internal` 経由でつなぐなど）、Cyclone DDS は相手の
+アドレスを自分の中のアドレスに読み替えてしまい、発見に失敗します。同じホストに置くときは、Docker のネットワークを共有させてください。
 
 ## 時刻
 
