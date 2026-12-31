@@ -11,6 +11,7 @@
 #   bash deploy/production.sh status    containers, health and the watchdog's latest events
 #
 # Settings: the root .env (see deploy/production.env.example). Start at boot: sudo bash deploy/install-systemd.sh
+# (macOS with Docker Desktop: bash deploy/macos/install-launchd.sh production, see deploy/macos/README.md)
 #   ADSB_SIM_CHAIN=0   do not start the ADS-B chain for SIN-ORCAS
 #   ALLOW_OPEN_INPUT=1 start even though UDP_ALLOW_CIDRS is empty (inputs open to every sender)
 set -Eeuo pipefail
@@ -93,6 +94,10 @@ export RECEIVER_AUTH
 HTTPS="$(env_value HTTPS on)"
 HTTPS_PORT="$(env_value HTTPS_PORT 443)"
 host_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+# macOS has no hostname -I: the address of the default route's interface.
+if [ -z "$host_ip" ] && command -v ipconfig >/dev/null; then
+  host_ip="$(ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null || true)"
+fi
 if [ "$HTTPS" = on ]; then
   export COMPOSE_PROFILES=https
   sites="https://${host_ip:-127.0.0.1}"     # https://localhost is always served as well (deploy/https/Caddyfile)
