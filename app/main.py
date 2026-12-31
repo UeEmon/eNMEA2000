@@ -38,6 +38,11 @@ MAX_FILE = int(os.getenv('MAX_FILE_MB', '100')) * 1024 * 1024
 RETENTION_DEFAULT = {'hours': float(os.getenv('RETENTION_HOURS', '24')),
                      'auto_delete': os.getenv('AUTO_DELETE', 'true').lower() == 'true'}
 RETENTION_INTERVAL = float(os.getenv('RETENTION_INTERVAL_SECONDS', '60'))
+# Upper limits on stored history, for a host with limited disk (0: none). RETENTION_MAX_HOURS caps the period that
+# the 保存期間設定 may choose; MAX_EVENTS keeps at most that many events (the oldest go first), even when automatic
+# deletion is off.
+RETENTION_MAX_HOURS = float(os.getenv('RETENTION_MAX_HOURS', '0') or 0)
+MAX_EVENTS = int(os.getenv('MAX_EVENTS', '0') or 0)
 ALLOW = [ipaddress.ip_network(v.strip()) for v in os.getenv('UDP_ALLOW_CIDRS', '').split(',') if v.strip()]
 # Raw output: received sentences re-emitted unchanged. RAW_OUT_PORT=0 turns the TCP side off.
 RAW_OUT_PORT = int(os.getenv('RAW_OUT_PORT', '10120'))
@@ -391,6 +396,7 @@ async def lifespan(app):
     state = Runtime()
     state.store = Store(os.getenv('DATABASE_URL', f'sqlite:///{DATA / "nmea.db"}'))
     state.retention = {**RETENTION_DEFAULT, **await asyncio.to_thread(state.store.get_setting, 'retention', {})}
+    if RETENTION_MAX_HOURS: state.retention['hours'] = min(state.retention['hours'], RETENTION_MAX_HOURS)
     for job in await asyncio.to_thread(state.store.load_jobs):
         if job['status'] in ('running','queued','uploading'):
             job.update(status='interrupted', error='サーバ再起動により中断。再アップロードしてください。')
@@ -452,11 +458,17 @@ def system_reading():
 async def purge_expired():
     """Delete history older than the retention period when automatic deletion is enabled."""
     settings = state.retention
-    if not settings['auto_delete']: return None
+    if not settings['auto_delete'] and not MAX_EVENTS: return None
     async with state.reset_lock:
         if state.maintenance: return None
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=settings['hours'])
-        result = await asyncio.to_thread(state.store.purge, cutoff)
+        result = {'events_deleted': 0, 'alerts_deleted': 0}
+        if settings['auto_delete']:
+            cutoff = datetime.now(timezone.utc) - timedelta(hours=settings['hours'])
+            result = await asyncio.to_thread(state.store.purge, cutoff)
+        if MAX_EVENTS:
+            trimmed = await asyncio.to_thread(state.store.trim, MAX_EVENTS)
+            result = {k: result[k] + trimmed[k] for k in result}
+            if trimmed['events_deleted']: log.info('Event cap %s removed %s oldest events', MAX_EVENTS, trimmed['events_deleted'])
     state.retention_last = {'run_at':datetime.now(timezone.utc).isoformat(), **result}
     if result['events_deleted']: log.info('Retention purge removed %s events', result['events_deleted'])
     return result
@@ -837,17 +849,22 @@ async def delete_data(payload: DeleteRequest):
             state.maintenance = False
 
 @app.get('/api/retention')
-async def get_retention(): return {**state.retention, 'last':state.retention_last}
+async def get_retention(): return {**state.retention, 'last':state.retention_last, **retention_limits()}
+
+def retention_limits():
+    return {'max_hours': RETENTION_MAX_HOURS or None, 'max_events': MAX_EVENTS or None}
 
 @app.put('/api/retention')
 async def put_retention(payload: RetentionSettings):
     settings = payload.model_dump()
+    if RETENTION_MAX_HOURS and settings['hours'] > RETENTION_MAX_HOURS:
+        raise HTTPException(422, f'保存期間の上限は{RETENTION_MAX_HOURS:g}時間です')
     await asyncio.to_thread(state.store.set_setting, 'retention', settings)
     state.retention = settings
     # Apply a shortened period right away instead of waiting for the next cycle.
     try: await purge_expired()
     except Exception: log.exception('Retention purge failed')
-    return {**state.retention, 'last':state.retention_last}
+    return {**state.retention, 'last':state.retention_last, **retention_limits()}
 
 @app.get('/api/events')
 async def events(request: Request, limit: int=Query(200,ge=1,le=2000), before:int|None=None, source:str|None=None,

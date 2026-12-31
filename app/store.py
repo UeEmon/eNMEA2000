@@ -244,6 +244,22 @@ class Store:
             alerts = c.execute(self.alerts.delete().where(self.alerts.c.received_at < stamp)).rowcount
         return {'events_deleted': events, 'alerts_deleted': alerts}
 
+    def trim(self, max_rows, chunk=5000):
+        """Keep at most max_rows events: delete the oldest (and their watch alerts). The hard cap on stored history."""
+        with self.engine.connect() as c:
+            extra = c.execute(select(func.count()).select_from(self.events)).scalar() - max_rows
+        events = alerts = 0
+        while extra > 0:
+            with self.engine.begin() as c:
+                ids = [r[0] for r in c.execute(select(self.events.c.id).order_by(self.events.c.id).limit(min(chunk, extra)))]
+                if not ids: break
+                alerts += c.execute(self.alerts.delete().where(self.alerts.c.event_id.in_(ids))).rowcount
+                deleted = c.execute(self.events.delete().where(self.events.c.id.in_(ids))).rowcount
+            events += deleted
+            extra -= deleted
+            if not deleted: break
+        return {'events_deleted': events, 'alerts_deleted': alerts}
+
     def add_sample(self, at, payload):
         with self.engine.begin() as c:
             c.execute(self.samples.insert().values(at=at, payload=json.dumps(payload, separators=(',', ':'))))

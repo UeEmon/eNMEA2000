@@ -53,6 +53,10 @@ services:
       # Used only while the database holds no retention setting yet (the page's 保存期間設定 wins afterwards).
       RETENTION_HOURS: ${RETENTION_HOURS:-24}
       AUTO_DELETE: ${AUTO_DELETE:-true}
+      # Upper limits on stored history (0: none): the longest period the page may set, and the most events kept
+      # (the oldest go first, even with automatic deletion off).
+      RETENTION_MAX_HOURS: ${RETENTION_MAX_HOURS:-0}
+      MAX_EVENTS: ${MAX_EVENTS:-0}
     volumes:
       - raw-data:/data
     depends_on:

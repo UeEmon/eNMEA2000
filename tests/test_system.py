@@ -469,6 +469,34 @@ def test_store_purge_removes_only_expired_history(tmp_path):
     assert store.get_setting('retention')=={'hours':6,'auto_delete':False}
     assert store.get_setting('missing',{'x':1})=={'x':1}
 
+def test_store_trim_keeps_the_newest_events(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from app.store import Store
+    store=Store(f'sqlite:///{tmp_path}/trim.db')
+    now=datetime.now(timezone.utc)
+    rows=[Decoder().parse(GGA,'a',(now-timedelta(minutes=m)).isoformat()) for m in (5,4,3,2,1)]
+    store.add(rows)
+    with store.engine.begin() as c:
+        c.execute(store.alerts.insert().values(watch_id=1,event_id=rows[0]['id'],received_at=rows[0]['received_at']))
+    assert store.trim(2,chunk=2)=={'events_deleted':3,'alerts_deleted':1}
+    assert sorted(r['id'] for r in store.recent())==sorted(r['id'] for r in rows[3:])
+    assert store.trim(2)=={'events_deleted':0,'alerts_deleted':0}
+
+def test_retention_limits_cap_period_and_event_count(client, monkeypatch):
+    from datetime import datetime, timezone
+    c,main,_=client;login(c)
+    monkeypatch.setattr(main,'RETENTION_MAX_HOURS',48.0)
+    monkeypatch.setattr(main,'MAX_EVENTS',2)
+    r=c.put('/api/retention',json={'hours':72,'auto_delete':True})
+    assert r.status_code==422 and '48' in r.json()['detail']
+    assert c.get('/api/retention').json()['max_hours']==48.0
+    now=datetime.now(timezone.utc).isoformat()
+    main.state.store.add([Decoder().parse(GGA,f'cap{i}',now) for i in range(4)])
+    r=c.put('/api/retention',json={'hours':48,'auto_delete':False}).json()
+    assert r['max_events']==2 and r['last']['events_deleted']>=2
+    assert len(main.state.store.recent())<=2
+    c.put('/api/retention',json={'hours':24,'auto_delete':True})
+
 def test_retention_settings_default_update_and_purge(client):
     from datetime import datetime, timedelta, timezone
     c,main,_=client;login(c)
@@ -479,7 +507,7 @@ def test_retention_settings_default_update_and_purge(client):
     assert c.put('/api/retention',json={'hours':0,'auto_delete':True}).status_code==422
     assert c.put('/api/retention',json={'hours':12,'auto_delete':True},headers={'Origin':'https://evil.example'}).status_code==403
     r=c.put('/api/retention',json={'hours':5,'auto_delete':False}).json()
-    assert r=={'hours':5,'auto_delete':False,'last':r['last']}
+    assert r=={'hours':5,'auto_delete':False,'last':r['last'],'max_hours':None,'max_events':None}
     r=c.put('/api/retention',json={'hours':2,'auto_delete':False}).json()
     assert c.get('/api/events',params={'source':'old'}).json()  # disabled: nothing removed
     r=c.put('/api/retention',json={'hours':2,'auto_delete':True}).json()
