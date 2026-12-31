@@ -4,7 +4,7 @@
 #   com.enmea2000.start      at login: Docker Desktop, then the layout's start script (start-at-login.sh)
 #   com.enmea2000.keepawake  caffeinate -i -s: no idle sleep, no system sleep while on AC power
 # Logs: ~/Library/Logs/enmea2000/. See deploy/macos/README.md for the settings that need an administrator.
-#   bash deploy/macos/install-launchd.sh [loopback|production]   install (again) for that layout (default loopback)
+#   bash deploy/macos/install-launchd.sh [loopback|production|cloud]   install (again) for that layout (default loopback)
 #   bash deploy/macos/install-launchd.sh uninstall                remove both agents (containers and data stay)
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -25,7 +25,7 @@ if [ "$action" = uninstall ]; then
   printf '自動起動とスリープ防止を外しました（コンテナと保存データはそのままです）。\n'
   exit 0
 fi
-case "$action" in loopback|production) ;; *) printf '使い方: install-launchd.sh [loopback|production|uninstall]\n' >&2; exit 2 ;; esac
+case "$action" in loopback|production|cloud) ;; *) printf '使い方: install-launchd.sh [loopback|production|cloud|uninstall]\n' >&2; exit 2 ;; esac
 
 mkdir -p "$agents" "$logs"
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
