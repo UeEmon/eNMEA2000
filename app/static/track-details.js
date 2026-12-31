@@ -15,7 +15,7 @@ function selectTrack(row){
   $('detail').textContent=JSON.stringify(row,null,2);
   const request=++trackRequest;
   const query=new URLSearchParams({limit:'500',...(row.icao?{icao:row.icao}:row.mmsi?{mmsi:row.mmsi}:{source:row.source})});
-  Promise.all([api('/api/events?'+query),row.mmsi?api('/api/identities/'+encodeURIComponent(row.mmsi)):Promise.resolve({})])
+  Promise.all([api('/api/events?'+query),row.mmsi&&!guest()?api('/api/identities/'+encodeURIComponent(row.mmsi)):Promise.resolve({})])
     .then(([history,identity])=>{if(request!==trackRequest)return;trackIdentity=identity;retainTrackRows(history);trackLoadMessage='';draw(filtered())})
     .catch(err=>{if(request!==trackRequest)return;trackLoadMessage='履歴取得失敗: '+err.message;renderTrackDetails()});
 }

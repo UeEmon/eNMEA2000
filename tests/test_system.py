@@ -778,6 +778,56 @@ def test_admins_and_users(client, monkeypatch):
     main.state.login_failures.clear()
 
 
+def test_visitors_without_sign_in(client, monkeypatch):
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    from app.receivers import token_hash
+    c,main,_=client;login(c)
+    main.state.store.set_receiver('pv-sim', 'S', 'simulated', token_hash('P'*24))
+    main.state.store.set_receiver('pv-real', 'R', 'real', token_hash('Q'*24))
+    guest=TestClient(main.app)
+    # Off (the default): nothing without sign-in.
+    for path in ('/api/me','/api/stats','/api/events'): assert guest.get(path).status_code==401
+    with pytest.raises(WebSocketDisconnect):
+        with guest.websocket_connect('/ws') as ws: ws.receive_json()
+    monkeypatch.setattr(main,'PUBLIC_VIEW','on')
+    me=guest.get('/api/me').json()
+    assert me['role']=='guest' and not me['setup_token'] and c.get('/api/me').json()['role']=='admin'
+    with guest.websocket_connect('/ws') as ws:
+        assert ws.receive_json()['type']=='hello'
+        for rid,token,icao in (('pv-real','Q'*24,'C0AC01'),('pv-sim','P'*24,'C0AC02')):
+            with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:
+                sock.sendall(_hello(rid,token)+_padsb(icao)); assert _wait_rows(c,icao)
+        with socket.create_connection(('127.0.0.1',main.TCP_PORT)) as sock:      # no introduction: not simulated
+            sock.sendall(_padsb('C0AC03')); assert _wait_rows(c,'C0AC03')
+        msg=ws.receive_json()
+        assert msg['type']=='events' and [r['icao'] for r in msg['rows']]==['C0AC02'] and msg['alerts']==[]
+    rows=guest.get('/api/events?limit=2000').json()
+    assert rows and all(r['simulated'] is True and r['source'].startswith('rx:') for r in rows)
+    assert guest.get('/api/events?icao=C0AC02').json()
+    for query in ('icao=C0AC01','icao=C0AC03','source=rx:pv-real'): assert guest.get('/api/events?'+query).json()==[]
+    # Rows kept from when a receiver was real stay hidden after it is registered again as simulated.
+    main.state.store.set_receiver('pv-real', 'R', 'simulated', token_hash('Q'*24))
+    assert guest.get('/api/events?icao=C0AC01').json()==[]
+    assert guest_rows_have_no_watch_names(main)
+    stats=guest.get('/api/stats').json()
+    assert stats['total']>=1 and not {'raw_out','avr_out','receiver_auth'} & set(stats)
+    for method,path in [('get','/api/export/jsonl'),('get','/api/watchlist'),('get','/api/watch-alerts'),('get','/api/jobs'),
+                        ('get','/api/retention'),('get','/api/identities/431999001'),('get','/api/vessels/431999001/position'),
+                        ('get','/api/system'),('get','/api/accounts'),('get','/api/receivers'),('post','/api/watchlist'),
+                        ('post','/api/files'),('post','/api/udp/stop'),('put','/api/retention'),('delete','/api/data'),
+                        ('post','/api/me/password'),('post','/api/events'),('post','/api/logout')]:
+        assert getattr(guest,method)(path).status_code==401,(method,path)
+    monkeypatch.setattr(main,'PUBLIC_VIEW_MAX',0)
+    with pytest.raises(WebSocketDisconnect):
+        with guest.websocket_connect('/ws') as ws: ws.receive_json()
+    assert main.state.guests==0
+
+
+def guest_rows_have_no_watch_names(main):
+    return main.guest_rows([{'simulated':True,'raw':'x','watch_alerts':[{'name':'secret'}]},{'simulated':False},{}])==[{'simulated':True,'raw':'x'}]
+
+
 def test_receivers_from_the_screen(client):
     c,main,_=client;login(c)
     r=c.post('/api/receivers',json={'id':'site-9','name':'第9受信所','kind':'real'})

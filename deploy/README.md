@@ -93,6 +93,12 @@ docker compose -p nmea-observatory exec app python -m app.accounts list
 セットアップのアクセストークン（`.env` の `APP_TOKEN`）でも管理者として入れます。管理者アカウントを作ったら、
 `.env` に `TOKEN_LOGIN=off` を書いて `bash deploy/production.sh` を再実行し、止めてください。
 
+**ログインなしの閲覧**：既定では、ログインしないと何も見られません。`PUBLIC_VIEW=on` にすると、だれでもライブ表示を見られます。
+
+- 見えるのは「模擬」として登録した受信部（`python -m app.receivers set ID --simulated`、またはシステム管理画面の種類「模擬」）のデータだけです。実機の受信部、登録のない入力、ファイル解析のデータは出しません（件数の合計には含まれます）。
+- 出力、監視リスト、ファイル解析、システム管理、すべての変更は、これまでどおりログインが必要です。
+- 同時に見られるのは100接続までです（`PUBLIC_VIEW_MAX`）。
+
 **HTTPS**：この構成では Caddy（`deploy/compose.app.yaml` の `https`）が TCP 443（`HTTPS_PORT`）で受け、本体へ渡します。
 HTTP 18081 はこのホストからだけ使えるようになり、ログインのCookieはHTTPSでしか送られません。
 
