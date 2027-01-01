@@ -40,15 +40,20 @@ function parts(){
   const adsb=groupState('enmea-adsb');
   const simState=sim.length?worst(adsb||'ok',...sim.map(receiverState)):(adsb||'off');
   const watchdog=!wd.configured?'off':wd.error||wd.docker_error?'bad':'ok';
+  // The ADS-B simulated path is drawn as its own chain only when it runs beside the main app (the watchdog sees its
+  // containers: deploy/production.sh). Elsewhere, e.g. a cloud main app fed by receivers at another site, every
+  // registered receiver, simulated or not, is drawn as a receiver of its own.
+  const localSim=adsb!=null, rx=localSim?real:d.receivers;
   const list=[];
-  real.forEach((r,i)=>list.push({id:'rx:'+r.id,col:0,row:i,title:r.name||r.id,sub:`${r.id} · ${r.address||'未接続'}`,state:receiverState(r),
-    detail:[['受信部ID',r.id],['名前',r.name],['種別','実受信部'],['接続',r.connected?Object.entries(r.connections).filter(([,n])=>n).map(([k,n])=>`${k.toUpperCase()} ${n}`).join('・'):'未接続'],
+  rx.forEach((r,i)=>list.push({id:'rx:'+r.id,col:0,row:i,title:r.name||r.id,sub:`${r.id}${r.kind==='simulated'?'（模擬）':''} · ${r.address||'未接続'}`,state:receiverState(r),
+    detail:[['受信部ID',r.id],['名前',r.name],['種別',r.kind==='simulated'?'模擬（送信模擬部の電波を受信）':'実受信部'],['接続',r.connected?Object.entries(r.connections).filter(([,n])=>n).map(([k,n])=>`${k.toUpperCase()} ${n}`).join('・'):'未接続'],
       ['接続元',r.address||'—'],['最終受信',time(r.last_received)+'（'+ago(r.last_received)+'）'],['受信（/分）',num(receiverRate(r.id),1)],['現地の受信時刻との差',r.delay_s==null?'—（時刻なし）':num(r.delay_s,1)+' 秒'+(r.delay_s>30?'（溜めていた分を送信中）':'')],['時刻のずれで不採用',num(r.site_time_rejected)],['受信（起動後の累計）',num(r.sentences)],['登録日時',time(r.created_at)]],
     edge:{to:'app',state:receiverState(r),label:r.connected?num(receiverRate(r.id))+' /分':'未接続'}}));
-  if(!real.length)list.push({id:'rx:none',col:0,row:0,title:'受信部（未登録）',sub:'python -m app.receivers で登録',state:'off',
+  if(!rx.length)list.push({id:'rx:none',col:0,row:0,title:'受信部（未登録）',sub:'python -m app.receivers で登録',state:'off',
     detail:[['状態','登録された実受信部はありません'],['登録','docker compose -p nmea-observatory exec app python -m app.receivers set <ID>']],
     edge:{to:'app',state:'off',label:''}});
-  const simRow=Math.max(real.length,1);
+  const simRow=Math.max(rx.length,1);
+  if(localSim){
   list.push({id:'sinorcas-in',col:0,row:simRow,title:'SIN-ORCAS',sub:'A/C（$PADSB）→ TCP 30010',state:simState==='ok'?'ok':simState==='off'?'off':'warn',
     detail:[['役割','SIN-ORCASが模擬のA/Cを送る口'],['宛先','ADS-B模擬経路のTCP 30010'],['状態の見方','ADS-B模擬経路から本体へ届く量で判断します（模擬経路自身の試験機は0機）']],
     edge:{to:'adsb',state:simState,label:''}});
@@ -56,7 +61,8 @@ function parts(){
     detail:[['構成','シミュレータ → 送信模擬部 → 受信部 → 受信部ルータ'],...(wd.containers||[]).filter(c=>c.name.startsWith('enmea-adsb/')).map(c=>[c.name.split('/')[1],LABEL[containerState(c)]+'（'+c.status+'）']),
       ...sim.map(r=>['受信部 '+r.id,(r.connected?'接続':'未接続')+' · '+num(receiverRate(r.id),1)+' /分 · 最終受信 '+ago(r.last_received)])],
     edge:{to:'app',state:sim.length?worst(...sim.map(receiverState)):'off',label:sim.length?num(sim.reduce((a,r)=>a+(receiverRate(r.id)||0),0))+' /分（模擬）':'未接続'}});
-  const rows=Math.max(simRow+1,5);
+  }
+  const rows=Math.max(simRow+(localSim?1:0),5);
   list.push({id:'app',col:2,row:0.5,title:'本体',sub:`受信 ${num(inRate())} /分 · 保存 ${num(rate('stored'))} /分`,state:app,
     detail:[['起動',time(d.started_at)],['コンテナ',container('nmea-observatory/app')?.status||'（監視役なし）'],['受信部の認証',d.receiver_auth==='required'?'登録した受信部のみ':'なし（誰でも受け付け）'],
       ['TCP入力 / AVR入力',`${d.inputs.tcp_port} / ${d.inputs.avr_port}`+(d.inputs.udp_enabled?` · UDP ${d.inputs.udp_port}`:' · UDPは受け付けない')],
