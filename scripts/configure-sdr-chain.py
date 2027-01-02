@@ -87,7 +87,8 @@ def adsb_destinations(existing, extra=''):
 def configure(stage):
     port = {'main': 80, 'emulator': 8090, 'emulator-start': 8090, 'receiver': 8002,
             'transmitter-config': 80, 'transmitter-start': 80,
-            'adsb-receiver': 8002, 'adsb-transmitter-start': 8080, 'adsb-transmitter-stop': 8080}[stage]
+            'adsb-receiver': 8002, 'adsb-transmitter-start': 8080, 'adsb-transmitter-stop': 8080,
+            'adsb-transmitter-source': 8080}[stage]
     headers = {'Content-Type': 'application/json'}
     if stage in ('receiver', 'adsb-receiver'):
         headers['X-SDR-Token'] = os.environ['SDR_TOKEN']
@@ -152,6 +153,12 @@ def configure(stage):
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"ADS-B receiver could not connect to main TCP:{MAIN['port']}")
             time.sleep(0.25)
+    elif stage == 'adsb-transmitter-source':
+        # Read AVR from another simulator, e.g. one in the cloud through the SSH tunnel (ADSB_TX_SOURCE=host:port).
+        host, _, port = os.environ['ADSB_TX_SOURCE'].rpartition(':')
+        config = api('config')
+        if (config['source_host'], config['source_port']) != (host, int(port)):
+            api('config', dict(config, source_host=host, source_port=int(port)))
     elif stage == 'adsb-transmitter-start':
         api('start', {})
     elif stage == 'adsb-transmitter-stop':

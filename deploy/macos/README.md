@@ -118,3 +118,5 @@ bash deploy/macos/install-launchd.sh cloud
 `cloud` のログイン時の起動では、本体を止めたまま、受信部の連接設定（Loop-Back.sh と同じもの）をトンネルあてにかけ直し、AIS・ADS-Bのシミュレータを動かします（AISシミュレータは画面に保存された設定で始めます）。
 
 `install-launchd.sh cloud` は見張り役 `com.enmea2000.chainwatch`（`chain-watch.sh`、2分ごと）も登録します。受信部が3分（`CHAIN_STALE_SECONDS`）何も受信していなければ、その連接のシミュレータ・送信模擬部・受信部を再起動して設定をかけ直します（同じ連接は10分に1回まで）。負荷の高いMacで、AIS受信部が送信模擬部のI/Qに追いつけず切られる（「Slow IQ client」）と、連接が止まったままになるためです。記録は `~/Library/Logs/enmea2000/chainwatch.log`。
+
+2027-01-02から、AIS・ADS-Bのシミュレータもクラウド（oracle-cloud-deploy `overrides/enmea-sim.yaml`）で動かします。このMacのシミュレータは止めたままにし、同じトンネルで、クラウドのAISシミュレータから送信模擬部（10113、逆向きの転送）へNMEAを受け取り、ADS-B送信模擬部はクラウドのADS-Bシミュレータ（ここの127.0.0.1:10132）を読みます。トンネルの鍵の行には `permitopen="127.0.0.1:30002",permitlisten="127.0.0.1:10113"` を足します（`install-tunnel.sh` が表示します）。
