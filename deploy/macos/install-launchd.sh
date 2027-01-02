@@ -4,7 +4,7 @@
 #   com.enmea2000.start      at login: Docker Desktop, then the layout's start script (start-at-login.sh)
 #   com.enmea2000.keepawake  caffeinate -i -s: no idle sleep, no system sleep while on AC power
 # Logs: ~/Library/Logs/enmea2000/. See deploy/macos/README.md for the settings that need an administrator.
-#   bash deploy/macos/install-launchd.sh [loopback|production]   install (again) for that layout (default loopback)
+#   bash deploy/macos/install-launchd.sh [loopback|production|cloud]   install (again) for that layout (default loopback)
 #   bash deploy/macos/install-launchd.sh uninstall                remove both agents (containers and data stay)
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -18,14 +18,14 @@ uid="$(id -u)"
 unload() { launchctl bootout "gui/$uid/$1" 2>/dev/null || true; }
 
 if [ "$action" = uninstall ]; then
-  for label in com.enmea2000.start com.enmea2000.keepawake; do
+  for label in com.enmea2000.start com.enmea2000.keepawake com.enmea2000.chainwatch; do
     unload "$label"
     rm -f "$agents/$label.plist"
   done
   printf '自動起動とスリープ防止を外しました（コンテナと保存データはそのままです）。\n'
   exit 0
 fi
-case "$action" in loopback|production) ;; *) printf '使い方: install-launchd.sh [loopback|production|uninstall]\n' >&2; exit 2 ;; esac
+case "$action" in loopback|production|cloud) ;; *) printf '使い方: install-launchd.sh [loopback|production|cloud|uninstall]\n' >&2; exit 2 ;; esac
 
 mkdir -p "$agents" "$logs"
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
@@ -66,7 +66,30 @@ cat > "$agents/com.enmea2000.keepawake.plist" <<PLIST
 </plist>
 PLIST
 
-for label in com.enmea2000.keepawake com.enmea2000.start; do
+labels='com.enmea2000.keepawake com.enmea2000.start'
+if [ "$action" = cloud ]; then
+  # cloud: every 2 minutes, set a receive chain up again if it has stopped receiving (chain-watch.sh).
+  cat > "$agents/com.enmea2000.chainwatch.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.enmea2000.chainwatch</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$root_xml/deploy/macos/chain-watch.sh</string></array>
+  <key>WorkingDirectory</key><string>$root_xml</string>
+  <key>StartInterval</key><integer>120</integer>
+  <key>StandardOutPath</key><string>$logs_xml/chainwatch.log</string>
+  <key>StandardErrorPath</key><string>$logs_xml/chainwatch.log</string>
+</dict>
+</plist>
+PLIST
+  labels="$labels com.enmea2000.chainwatch"
+else
+  unload com.enmea2000.chainwatch
+  rm -f "$agents/com.enmea2000.chainwatch.plist"
+fi
+for label in $labels; do
   plutil -lint -s "$agents/$label.plist"
   unload "$label"
   launchctl bootstrap "gui/$uid" "$agents/$label.plist"

@@ -86,3 +86,35 @@ bash deploy/macos/install-launchd.sh
 ```
 
 移した後、両方で表ごとの件数（`select count(*) from events` など）が同じことを確かめてから、元の Mac のコンテナとボリュームを消します。
+
+## 本体をクラウドに置き、このMacは受信部だけにする
+
+本体（画面・保存）をクラウド（例：`https://enmea.ueemon.com`、UeEmon/oracle-cloud-deploy の `chuck-1`）で動かし、このMacではAIS・ADS-Bの受信部（とシミュレータ）だけを動かす構成です。受信部はSSHトンネルでクラウドの本体へ送ります。インターネットに新しいポートは開けません。
+
+| このMac | → | サーバー |
+|---|---|---|
+| 127.0.0.1:`TCP_HOST_PORT`（NMEA・$PADSB） | SSH | 127.0.0.1:10111 |
+| 127.0.0.1:10115（ADS-BのAVR） | SSH | 127.0.0.1:10115 |
+
+受信部の宛先と名乗りの宛先は、Loop-Back.sh が設定したまま（`host.docker.internal:<TCP_HOST_PORT>` と `:10115`）です。Docker Desktop は `host.docker.internal` をこのMacの127.0.0.1へつなぐので、トンネルは127.0.0.1だけで待ち受けます。
+
+切り替えの手順（このMacで、Loop-Back.sh で一度起動してある状態から）:
+
+```bash
+# 1. 本体のデータを控えてから、本体とDBを止める（ボリュームは残す）
+docker compose exec -T db pg_dumpall -U nmea > ~/enmea-backups/before-cloud-$(date +%Y%m%d).sql
+docker compose stop app db
+# 2. 受信部のトークンをクラウドの本体に登録する（値は画面に出さない。サーバー側で実行）
+sed -n 's/^AIS_RECEIVER_ENMEA_TOKEN=//p' ais/.env | ssh <user@server> 'cd ~/oracle-cloud-deploy && docker compose -p enmea --env-file env/enmea.env -f apps/eNMEA2000/compose.yaml -f overrides/enmea.yaml exec -T app python -m app.receivers set ais-local --name "NMEA受信部（Intel Mac）" --simulated --token-stdin'
+# ADS-B受信部も同じく（ADSB_RECEIVER_ENMEA_TOKEN、adsb-local）
+# 3. トンネルを登録する（初回は authorized_keys に足す1行を表示）
+bash deploy/macos/install-tunnel.sh <user@server>
+# 4. ログイン時の起動を「cloud」に切り替える（本体を起動しない）
+bash deploy/macos/install-launchd.sh cloud
+```
+
+戻すときは `bash deploy/macos/install-tunnel.sh uninstall` と `bash deploy/macos/install-launchd.sh loopback` です。
+
+`cloud` のログイン時の起動では、本体を止めたまま、受信部の連接設定（Loop-Back.sh と同じもの）をトンネルあてにかけ直し、AIS・ADS-Bのシミュレータを動かします（AISシミュレータは画面に保存された設定で始めます）。
+
+`install-launchd.sh cloud` は見張り役 `com.enmea2000.chainwatch`（`chain-watch.sh`、2分ごと）も登録します。受信部が3分（`CHAIN_STALE_SECONDS`）何も受信していなければ、その連接のシミュレータ・送信模擬部・受信部を再起動して設定をかけ直します（同じ連接は10分に1回まで）。負荷の高いMacで、AIS受信部が送信模擬部のI/Qに追いつけず切られる（「Slow IQ client」）と、連接が止まったままになるためです。記録は `~/Library/Logs/enmea2000/chainwatch.log`。
