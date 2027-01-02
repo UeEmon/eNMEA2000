@@ -12,6 +12,8 @@ import time
 
 FREQUENCY = 1_090_000_000
 SET_FREQUENCY, SET_SAMPLE_RATE, SET_GAIN_MODE = 1, 2, 3
+# Dongle info a real rtl_tcp sends after RTL0: tuner R820T (5) with its 29 gain steps.
+TUNER_R820T, R820T_GAINS = 5, 29
 HEADER = struct.Struct('>4sII')      # magic, tuner type, gain count
 COMMAND = struct.Struct('>BI')
 

@@ -72,7 +72,7 @@ def serve(tx: Transmitter, port: int, host: str = '0.0.0.0'):
                 if tx.client is not None:
                     return                  # one I/Q client at a time, like rtl_tcp
                 tx.client = f'{self.client_address[0]}:{self.client_address[1]}'
-            sock, closed = self.request, threading.Event()
+            sock, closed, tuned = self.request, threading.Event(), {'ok': True}
             print(f'I/Q client {tx.client}', file=sys.stderr)
 
             def commands():
@@ -88,21 +88,27 @@ def serve(tx: Transmitter, port: int, host: str = '0.0.0.0'):
                             pending = pending[5:]
                             if cmd == rtltcp.SET_SAMPLE_RATE and value != ppm.RATE:
                                 print(f'unsupported sample rate {value}; serving {ppm.RATE}', file=sys.stderr)
-                            if cmd == rtltcp.SET_FREQUENCY and value != rtltcp.FREQUENCY:
-                                print(f'tuned to {value} Hz; ADS-B is only on 1090 MHz', file=sys.stderr)
+                            if cmd == rtltcp.SET_FREQUENCY:
+                                # Like a real tuner: off 1090 MHz the stream goes on, with noise only.
+                                tuned['ok'] = value == rtltcp.FREQUENCY
+                                if not tuned['ok']:
+                                    print(f'tuned to {value} Hz; ADS-B is only on 1090 MHz', file=sys.stderr)
                 except OSError:
                     pass
                 finally:
                     closed.set()
 
             try:
-                sock.sendall(rtltcp.HEADER.pack(b'RTL0', 0, 0))
+                sock.sendall(rtltcp.HEADER.pack(b'RTL0', rtltcp.TUNER_R820T, rtltcp.R820T_GAINS))
                 threading.Thread(target=commands, daemon=True).start()
                 rng = np.random.default_rng()
                 size = int(ppm.RATE * BLOCK_SECONDS)
                 deadline = time.monotonic()
                 while not closed.is_set():
-                    sock.sendall(tx.block(size, rng))
+                    block = tx.block(size, rng)
+                    if not tuned['ok']:
+                        block = ppm.cu8(np.zeros(size, dtype=complex), tx.noise, rng)
+                    sock.sendall(block)
                     deadline += BLOCK_SECONDS
                     delay = deadline - time.monotonic()
                     if delay < -0.5:
