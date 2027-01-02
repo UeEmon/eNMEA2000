@@ -4,7 +4,8 @@ import re
 import time
 import numpy as np
 RATE=288000
-RATES=(288000,384000,768000,1536000)
+# Only rates a real RTL2832U accepts (225001-300000 and 900001-3200000 S/s) that are whole multiples of 9600 baud.
+RATES=(288000,1536000)
 
 def crc16(data):
     crc=65535

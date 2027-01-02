@@ -65,3 +65,25 @@ def test_rtltcp_rejects_non_rtl_server(monkeypatch, capsys):
     with pytest.raises(Stop):
         next(rtltcp.stream(srv.getsockname(), ppm.RATE))
     assert 'not an rtl_tcp server' in capsys.readouterr().err
+
+
+def test_sdrtx_behaves_like_a_real_rtl_tcp_dongle():
+    """R820T dongle info after RTL0, and off 1090 MHz the stream goes on with noise only."""
+    import socket
+    tx = sdrtx.Transmitter(noise=0.0)
+    server = sdrtx.serve(tx, 0, '127.0.0.1')
+    sock = socket.create_connection(server.server_address, 5)
+    try:
+        magic, tuner, gains = rtltcp.HEADER.unpack(sock.recv(12, socket.MSG_WAITALL))
+        assert (magic, tuner, gains) == (b'RTL0', 5, 29)
+        sock.sendall(rtltcp.command(rtltcp.SET_FREQUENCY, 1_089_000_000))
+        time.sleep(0.2)
+        for frame in FRAMES:
+            tx.ingest(frame)
+        data = b''
+        while len(data) < ppm.RATE:          # half a second of CU8
+            data += sock.recv(65536)
+        assert set(data[-ppm.RATE // 2:]) <= {127, 128}   # silence: no frame was heard
+    finally:
+        sock.close()
+        server.shutdown()

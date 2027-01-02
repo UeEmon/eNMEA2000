@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 import numpy as np
 from modulator import Assembler,RATE,RATES,cu8,waveform,render,settings
+TUNER_R820T,R820T_GAINS=5,29
 from ais_suite import SCENARIOS
 DATA=Path(os.environ.get('SDR_TX_DATA','/data'))
 TOKEN=os.environ.get('SDR_TX_TOKEN','')
@@ -81,7 +82,8 @@ class IQOutput(socketserver.BaseRequestHandler):
         rng=np.random.default_rng(42);reader=None
         try:
             with state.lock:state.clear();state.client=f'{self.client_address[0]}:{self.client_address[1]}';state.rate=RATE
-            sock.sendall(struct.pack('>4sII',b'RTL0',0,0))
+            # Dongle info as a real rtl_tcp sends it: tuner R820T (5) with its 29 gain steps.
+            sock.sendall(struct.pack('>4sII',b'RTL0',TUNER_R820T,R820T_GAINS));tuned={'ok':True}
             def commands():
                 pending=b''
                 try:
@@ -92,9 +94,13 @@ class IQOutput(socketserver.BaseRequestHandler):
                         pending+=data
                         while len(pending)>=5:
                             cmd,value=struct.unpack('>BI',pending[:5]);pending=pending[5:]
-                            if cmd==1 and value!=162000000:raise ValueError('Center must be 162000000 Hz')
+                            # Like a real tuner: another centre frequency keeps the stream, but only noise comes in.
+                            if cmd==1:tuned['ok']=value==162000000
                             if cmd==2:
-                                if value not in RATES:raise ValueError('Unsupported sample rate')
+                                # librtlsdr refuses other rates and rtl_tcp keeps streaming at the current one.
+                                if value not in RATES:
+                                    with state.lock:state.error=f'Unsupported sample rate {value}; keeping {negotiated["rate"]}'
+                                    continue
                                 negotiated['rate']=value
                                 with state.lock:state.rate=value;state.epoch+=1
                             # Tuner gain/AGC commands have no hardware effect in this virtual source.
@@ -118,10 +124,13 @@ class IQOutput(socketserver.BaseRequestHandler):
                     except queue.Empty:pass
                 block=np.zeros(size,dtype=complex);n=min(len(pending),size);block[:n]=pending[:n];pending=pending[n:]
                 with state.lock:
-                    if state.epoch!=epoch:block[:]=0
+                    if state.epoch!=epoch or not tuned['ok']:block[:]=0
                 sock.sendall(cu8(block,config['noise'],rng));deadline+=.01
                 delay=deadline-time.monotonic()
-                if delay<-.2:raise TimeoutError('Slow IQ client; reconnect required')
+                # A slow client loses samples, as with rtl_tcp's dropped buffers, instead of being disconnected.
+                if delay<-.2:
+                    with state.lock:state.counts['iq_dropped']+=1
+                    deadline=time.monotonic()
                 if delay>0:closed.wait(delay)
         except OSError as exc:
             with state.lock:state.error=str(exc)
