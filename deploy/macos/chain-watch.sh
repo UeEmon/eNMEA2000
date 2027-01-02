@@ -3,7 +3,7 @@
 # Run every 2 minutes by the LaunchAgent com.enmea2000.chainwatch (install-launchd.sh cloud).
 # On a busy Mac the AIS receiver can fall behind the transmit emulator's I/Q stream; the emulator then drops it
 # ("Slow IQ client; reconnect required") and the chain stays silent. When a receiver has received nothing for
-# CHAIN_STALE_SECONDS (default 180), its transmit emulator and receiver are restarted (the simulators run in the cloud) and the same
+# CHAIN_STALE_SECONDS (default 180), its simulator / transmit emulator / receiver are restarted and the same
 # chain settings as start-at-login.sh are applied again. At most once per CHAIN_RETRY_SECONDS (default 600) per chain.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -34,17 +34,17 @@ heal() {  # chain, services to restart, then the stages
   printf '%s' "$now" > "$stamp"
   log "$chain: $3 秒受信がないため、$services を再起動して設定をかけ直します"
   (cd "$chain" && docker compose restart $services >/dev/null 2>&1) || log "$chain: 再起動に失敗"
-  (cd "$chain" && docker compose up -d --no-recreate --no-build --no-deps --wait tx receiver receiver-router receiver-web >/dev/null 2>&1)
+  (cd "$chain" && docker compose up -d --no-recreate --no-build --wait >/dev/null 2>&1)
   shift 3
   for s in "$@"; do eval "stage $chain $s"; done
 }
 
 a=$(age ais)
-[ "$a" -lt "$STALE" ] || heal ais 'tx receiver' "$a" \
-  'tx python - transmitter-config' \
-  "-e MAIN_TCP_PORT=$port receiver-router python - receiver" 'tx python - transmitter-start'
+[ "$a" -lt "$STALE" ] || heal ais 'simulator tx receiver' "$a" \
+  'tx python - transmitter-config' 'simulator python - emulator' \
+  "-e MAIN_TCP_PORT=$port receiver-router python - receiver" 'tx python - transmitter-start' \
+  'simulator python - emulator-start'
 b=$(age adsb)
 [ "$b" -lt "$STALE" ] || heal adsb 'tx receiver' "$b" \
-  '-e ADSB_TX_SOURCE=host.docker.internal:10132 tx python - adsb-transmitter-source' \
   "-e MAIN_TCP_PORT=$port receiver-router python - adsb-receiver" 'tx python - adsb-transmitter-start'
 exit 0
