@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE properties PUBLIC "-//JTRS//DTD SCA V2.2.2 PRF//EN" "properties.dtd">
+<properties>
+  <simple id="nmea_port" mode="readwrite" name="nmea_port" type="ulong"><value>10113</value><kind kindtype="property"/><action type="external"/></simple>
+  <simple id="amplitude" mode="readwrite" name="amplitude" type="double"><value>0.65</value><kind kindtype="property"/><action type="external"/></simple>
+  <simple id="noise" mode="readwrite" name="noise" type="double"><value>0.0</value><kind kindtype="property"/><action type="external"/></simple>
+  <simple id="sample_rate" mode="readwrite" name="sample_rate" type="ulong"><value>288000</value><kind kindtype="property"/><action type="external"/></simple>
+</properties>

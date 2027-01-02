@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE softpkg PUBLIC "-//JTRS//DTD SCA V2.2.2 SPD//EN" "softpkg.dtd">
+<softpkg id="DCE:b1d26c8d-a471-5366-a2a5-c07bdd7b18bd" name="enmea.AdsbDemodulator" type="2.0.0" version="1.0.0">
+  <title></title>
+  <author><name>eNMEA2000</name></author>
+  <description>CU8 I/Q in (BulkIO dataOctet) -> Mode S frames -> AVR over UDP</description>
+  <propertyfile type="PRF"><localfile name="AdsbDemodulator.prf.xml"/></propertyfile>
+  <descriptor><localfile name="AdsbDemodulator.scd.xml"/></descriptor>
+  <implementation id="python">
+    <description>python implementation</description>
+    <code type="Executable"><localfile name="python"/><entrypoint>python/AdsbDemodulator.py</entrypoint></code>
+    <programminglanguage name="Python"/>
+    <humanlanguage name="EN"/>
+    <os name="Linux"/>
+  </implementation>
+</softpkg>

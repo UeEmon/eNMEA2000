@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE softpkg PUBLIC "-//JTRS//DTD SCA V2.2.2 SPD//EN" "softpkg.dtd">
+<softpkg id="DCE:59226c77-c7d5-506c-ac4d-7c4a89cd74ec" name="enmea.AdsbModulator" type="2.0.0" version="1.0.0">
+  <title></title>
+  <author><name>eNMEA2000</name></author>
+  <description>AVR in (TCP client) -> 1090 MHz PPM CU8 I/Q out (BulkIO dataOctet), software only</description>
+  <propertyfile type="PRF"><localfile name="AdsbModulator.prf.xml"/></propertyfile>
+  <descriptor><localfile name="AdsbModulator.scd.xml"/></descriptor>
+  <implementation id="python">
+    <description>python implementation</description>
+    <code type="Executable"><localfile name="python"/><entrypoint>python/AdsbModulator.py</entrypoint></code>
+    <programminglanguage name="Python"/>
+    <humanlanguage name="EN"/>
+    <os name="Linux"/>
+  </implementation>
+</softpkg>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE softwareassembly PUBLIC "-//JTRS//DTD SCA V2.2.2 SAD//EN" "softwareassembly.dtd">
+<softwareassembly id="DCE:9ad2f641-861e-581d-9871-5c0a886aa4e9" name="enmea_ais_sim">
+  <description>Simulated AIS radio: NMEA -> GMSK I/Q -> AIS-catcher -> NMEA (UDP)</description>
+  <componentfiles>
+    <componentfile id="AisModulator_spd" type="SPD"><localfile name="/components/enmea/AisModulator/AisModulator.spd.xml"/></componentfile>
+    <componentfile id="AisDemodulator_spd" type="SPD"><localfile name="/components/enmea/AisDemodulator/AisDemodulator.spd.xml"/></componentfile>
+  </componentfiles>
+  <partitioning>
+    <componentplacement>
+      <componentfileref refid="AisModulator_spd"/>
+      <componentinstantiation id="AisModulator_1" startorder="0">
+        <usagename>AisModulator_1</usagename>
+        <findcomponent><namingservice name="AisModulator_1"/></findcomponent>
+      </componentinstantiation>
+    </componentplacement>
+    <componentplacement>
+      <componentfileref refid="AisDemodulator_spd"/>
+      <componentinstantiation id="AisDemodulator_1" startorder="1">
+        <usagename>AisDemodulator_1</usagename>
+        <findcomponent><namingservice name="AisDemodulator_1"/></findcomponent>
+      </componentinstantiation>
+    </componentplacement>
+  </partitioning>
+  <assemblycontroller><componentinstantiationref refid="AisModulator_1"/></assemblycontroller>
+  <connections>
+    <connectinterface id="iq">
+      <usesport><usesidentifier>iq_out</usesidentifier><componentinstantiationref refid="AisModulator_1"/></usesport>
+      <providesport><providesidentifier>iq_in</providesidentifier><componentinstantiationref refid="AisDemodulator_1"/></providesport>
+    </connectinterface>
+  </connections>
+  <externalproperties>
+    <property comprefid="AisDemodulator_1" propid="udp_host" externalpropid="udp_host"/><property comprefid="AisDemodulator_1" propid="udp_port" externalpropid="udp_port"/>
+  </externalproperties>
+</softwareassembly>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE softwareassembly PUBLIC "-//JTRS//DTD SCA V2.2.2 SAD//EN" "softwareassembly.dtd">
+<softwareassembly id="DCE:ac74a400-be2c-5a06-a7ce-b25620090105" name="enmea_adsb_sim">
+  <description>Simulated ADS-B radio: AVR -> 1090 MHz PPM I/Q -> demodulator -> AVR (UDP)</description>
+  <componentfiles>
+    <componentfile id="AdsbModulator_spd" type="SPD"><localfile name="/components/enmea/AdsbModulator/AdsbModulator.spd.xml"/></componentfile>
+    <componentfile id="AdsbDemodulator_spd" type="SPD"><localfile name="/components/enmea/AdsbDemodulator/AdsbDemodulator.spd.xml"/></componentfile>
+  </componentfiles>
+  <partitioning>
+    <componentplacement>
+      <componentfileref refid="AdsbModulator_spd"/>
+      <componentinstantiation id="AdsbModulator_1" startorder="0">
+        <usagename>AdsbModulator_1</usagename>
+        <findcomponent><namingservice name="AdsbModulator_1"/></findcomponent>
+      </componentinstantiation>
+    </componentplacement>
+    <componentplacement>
+      <componentfileref refid="AdsbDemodulator_spd"/>
+      <componentinstantiation id="AdsbDemodulator_1" startorder="1">
+        <usagename>AdsbDemodulator_1</usagename>
+        <findcomponent><namingservice name="AdsbDemodulator_1"/></findcomponent>
+      </componentinstantiation>
+    </componentplacement>
+  </partitioning>
+  <assemblycontroller><componentinstantiationref refid="AdsbModulator_1"/></assemblycontroller>
+  <connections>
+    <connectinterface id="iq">
+      <usesport><usesidentifier>iq_out</usesidentifier><componentinstantiationref refid="AdsbModulator_1"/></usesport>
+      <providesport><providesidentifier>iq_in</providesidentifier><componentinstantiationref refid="AdsbDemodulator_1"/></providesport>
+    </connectinterface>
+  </connections>
+  <externalproperties>
+    <property comprefid="AdsbDemodulator_1" propid="udp_host" externalpropid="udp_host"/><property comprefid="AdsbDemodulator_1" propid="udp_port" externalpropid="udp_port"/>
+  </externalproperties>
+</softwareassembly>
