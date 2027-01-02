@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE softpkg PUBLIC "-//JTRS//DTD SCA V2.2.2 SPD//EN" "softpkg.dtd">
+<softpkg id="DCE:ec8ceb8a-2cab-572d-acc6-1c98bfc0d658" name="enmea.AisModulator" type="2.0.0" version="1.0.0">
+  <title></title>
+  <author><name>eNMEA2000</name></author>
+  <description>AIS NMEA in (TCP) -> GMSK CU8 I/Q out (BulkIO dataOctet), software only</description>
+  <propertyfile type="PRF"><localfile name="AisModulator.prf.xml"/></propertyfile>
+  <descriptor><localfile name="AisModulator.scd.xml"/></descriptor>
+  <implementation id="python">
+    <description>python implementation</description>
+    <code type="Executable"><localfile name="python"/><entrypoint>python/AisModulator.py</entrypoint></code>
+    <programminglanguage name="Python"/>
+    <humanlanguage name="EN"/>
+    <os name="Linux"/>
+  </implementation>
+</softpkg>

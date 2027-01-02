@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE softpkg PUBLIC "-//JTRS//DTD SCA V2.2.2 SPD//EN" "softpkg.dtd">
+<softpkg id="DCE:09c2b4c6-472d-5be8-80a7-8f79dce41526" name="enmea.AisDemodulator" type="2.0.0" version="1.0.0">
+  <title></title>
+  <author><name>eNMEA2000</name></author>
+  <description>CU8 I/Q in (BulkIO dataOctet) -> AIS-catcher -> NMEA over UDP</description>
+  <propertyfile type="PRF"><localfile name="AisDemodulator.prf.xml"/></propertyfile>
+  <descriptor><localfile name="AisDemodulator.scd.xml"/></descriptor>
+  <implementation id="python">
+    <description>python implementation</description>
+    <code type="Executable"><localfile name="python"/><entrypoint>python/AisDemodulator.py</entrypoint></code>
+    <programminglanguage name="Python"/>
+    <humanlanguage name="EN"/>
+    <os name="Linux"/>
+  </implementation>
+</softpkg>
